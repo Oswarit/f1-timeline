@@ -3138,6 +3138,22 @@ function destroyChartsIn(root) {
   });
 }
 
+function releaseResponsiveImages(root) {
+  // Clear the responsive image selection while the nodes are still attached.
+  root.querySelectorAll('img[srcset]').forEach(img => {
+    img.removeAttribute('src');
+    img.removeAttribute('srcset');
+    img.removeAttribute('sizes');
+  });
+}
+
+function releaseModalContent(root) {
+  destroyChartsIn(root);
+  ImageObserver.clear(root);
+  ChampionHall.stopBg(root.querySelector('.dp-hall'));
+  releaseResponsiveImages(root);
+}
+
 function openModal(title, body, { dossier = false } = {}) {
   const modal = $('#modal');
   if (!modal) return;
@@ -3163,8 +3179,7 @@ function openModal(title, body, { dossier = false } = {}) {
   }
 
   const modalBody = $('#modalBody');
-  destroyChartsIn(modalBody);
-  ImageObserver.clear(modalBody);
+  releaseModalContent(modalBody);
 
   if (!modal.classList.contains('open')) {
     lastModalFocus = document.activeElement;
@@ -3265,8 +3280,7 @@ function closeModal({ fromPopState = false } = {}) {
   }
 
   const mb = $('#modalBody');
-  destroyChartsIn(mb);
-  ImageObserver.clear(mb);
+  releaseModalContent(mb);
 
   modal.classList.remove('open', 'dossier');
   document.body.style.position = '';
@@ -5196,6 +5210,14 @@ const ChampionHall = {
       return { src: data.originalimage?.source || data.thumbnail.source, small: data.thumbnail.source, credit: 'Википедия', link: `https://en.wikipedia.org/wiki/${encodeURIComponent(title)}` };
     } catch { return null; }
   },
+  stopBg(bg) {
+    if (!bg) return;
+    clearInterval(bg._t);
+    bg._t = null;
+    bg._cancelFirst?.();
+    bg._cancelFirst = null;
+    releaseResponsiveImages(bg);
+  },
   // the photo layer: duotone in the team colour, faded to the panel at the edges, slow cross-fade (one still frame under reduced motion)
   async paintBg(bg, c, col) {
     if (!bg) return;
@@ -5216,12 +5238,27 @@ const ChampionHall = {
     const sig = list.map(p => p.src).join('|') || 'none';
     if (bg.dataset.sig === sig) return;
     bg.dataset.sig = sig;
-    clearInterval(bg._t);
+    this.stopBg(bg);
     bg.innerHTML = list.map((p, i) => `<img data-src="${esc(p.src)}" data-srcset="${esc(p.small)} 800w, ${esc(p.src)} 1600w" sizes="(max-width: 860px) 100vw, 70vw" alt="" decoding="async"${i ? '' : ' class="on"'}>`).join('') + '<i class="hall-tint"></i>';
     const wake = img => { if (img && !img.src && img.dataset.src) { img.srcset = img.dataset.srcset; img.src = img.dataset.src; } };
-    const first = () => wake(bg.querySelector('img'));
-    const idle = () => ('requestIdleCallback' in window ? requestIdleCallback(first, { timeout: 3000 }) : setTimeout(first, 800));
-    if (document.readyState === 'complete') idle(); else window.addEventListener('load', idle, { once: true });
+    const first = () => {
+      bg._cancelFirst = null;
+      if (bg.isConnected) wake(bg.querySelector('img'));
+    };
+    const idle = () => {
+      if ('requestIdleCallback' in window) {
+        const id = requestIdleCallback(first, { timeout: 3000 });
+        bg._cancelFirst = () => cancelIdleCallback(id);
+      } else {
+        const id = setTimeout(first, 800);
+        bg._cancelFirst = () => clearTimeout(id);
+      }
+    };
+    if (document.readyState === 'complete') idle();
+    else {
+      window.addEventListener('load', idle, { once: true });
+      bg._cancelFirst = () => window.removeEventListener('load', idle);
+    }
     bg.classList.toggle('has-photo', list.length > 0);
     if (list.length > 1 && !Motion.reduced()) {
       let k = 0;
@@ -5273,6 +5310,7 @@ const ChampionHall = {
     if (el.dataset.sig === sig) return;
     el.dataset.sig = sig;
     el.style.setProperty('--hall-c', col);
+    this.stopBg(el.querySelector('.hall-bg'));
     el.innerHTML = `<div class="hall-bg" aria-hidden="true"></div><div class="plaque-body"><div class="eyebrow">${esc(this.label(c))}</div>
       <div class="hall-name small"><span>${esc(d.givenName)}</span><b>${esc(d.familyName)}</b></div>
       <div class="hall-team">${esc(c.row.Constructors?.[0]?.name || '')} · ${fmtNum(c.row.points)} ${ruPlural(c.row.points, ['очко', 'очка', 'очков'])} · ${fmtNum(c.row.wins)} ${ruPlural(Number(c.row.wins), ['победа', 'победы', 'побед'])}</div><small class="hall-credit"></small></div>`;

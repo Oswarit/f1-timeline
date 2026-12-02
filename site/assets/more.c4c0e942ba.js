@@ -825,8 +825,7 @@ async function showDriver(id, season = state.season) {
     const result = first?.race || first?.qual;
     const driverObj = current?.Driver || result?.Driver;
     const modalBody = $('#modalBody');
-    destroyChartsIn(modalBody);
-    ImageObserver.clear(modalBody);
+    releaseModalContent(modalBody);
     if (!driverObj) {
       modalBody.innerHTML = '<div class="empty">Нет данных об этом пилоте за выбранный сезон.</div>';
       return;
