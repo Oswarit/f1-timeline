@@ -824,8 +824,11 @@ async function showDriver(id, season = state.season) {
     const first = [...latestRounds.values()].find(row => row.race || row.qual);
     const result = first?.race || first?.qual;
     const driverObj = current?.Driver || result?.Driver;
+    const modalBody = $('#modalBody');
+    destroyChartsIn(modalBody);
+    ImageObserver.clear(modalBody);
     if (!driverObj) {
-      $('#modalBody').innerHTML = '<div class="empty">Нет данных об этом пилоте за выбранный сезон.</div>';
+      modalBody.innerHTML = '<div class="empty">Нет данных об этом пилоте за выбранный сезон.</div>';
       return;
     }
     const teamName = current?.Constructors?.[0]?.name || result?.Constructor?.name || '—';
@@ -842,7 +845,7 @@ async function showDriver(id, season = state.season) {
     const carPick = teamId && carSet?.cars?.[teamId];
     const carBg = carPick ? { src: `${SITE.base}${carSet.dir}${teamId}-1280.webp`, small: `${SITE.base}${carSet.dir}${teamId}-640.webp`, ...carPick } : null;
     $('#modalTitle').innerHTML = `<h2>${esc(driverName(driverObj))}</h2><p class="subtle">${esc(teamName)} · Сезон ${targetSeason}</p>`;
-    $('#modalBody').innerHTML = `<div class="dp" style="--tp:${pal.p};--ts:${pal.s};--ta:${pal.a};--tc:${pal.tc}">
+    modalBody.innerHTML = `<div class="dp" style="--tp:${pal.p};--ts:${pal.s};--ta:${pal.a};--tc:${pal.tc}">
       ${driverHeroHtml({ d: driverObj, teamName, pal, season: targetSeason, trait, favId: driverObj.driverId || id, photo, carBg, mate, compare: canCompare })}
       <div class="modal-tabs" role="tablist">
         <button class="modal-tab active" role="tab" data-pane="overview">Сезон ${targetSeason}</button>
@@ -922,7 +925,7 @@ async function showDriver(id, season = state.season) {
         if (standing) { current = standing; paintSeason(); }
       }).catch(() => {});
     }
-    ImageObserver.observeAll();
+    ImageObserver.observeAll(modalBody);
     ChampionHall.decorateDossier();
     $('#modalBody .dp-compare')?.addEventListener('click', e => compareWith(driverObj.driverId, targetSeason, e.currentTarget.dataset.compareMate || null));
     if (!photo) upgradeHeroPhoto(driverObj);
@@ -1942,7 +1945,6 @@ async function loadStandingsPage({ signal = null, force = false } = {}) {
     $('#constructorsTable').innerHTML = renderTeamTable(b.teams, season);
     if (!navigator.webdriver && navigator.onLine && !$('#posHistoryChart')) setTimeout(() => { if (state.tab === 'standings' && Number($('#standingsSeason')?.value) === season && !$('#posHistoryChart')) PosHistory.show(season); }, 900);
     PosMoves.decorateAll(season);
-    ImageObserver.observeAll?.();
   } catch {
     if (signal?.aborted || Number($('#standingsSeason').value) !== season) return;
     showStandingsDates('standings', null);
@@ -1997,7 +1999,9 @@ async function loadHistory({ signal = null } = {}) {
     if (!$('#championsArchive .champ-grid')) renderChampionsArchive();
     const champ = b.drivers[0];
     PageMotif.history(season, champ);
-    $('#historyChampion').innerHTML = champ ? `
+    const championCard = $('#historyChampion');
+    ImageObserver.clear(championCard);
+    championCard.innerHTML = champ ? `
       <div style="display:flex;align-items:center;gap:14px;padding:12px;border:1px solid var(--line);border-radius:12px;background:var(--panel2)">
         <div class="avatar" style="width:64px;height:64px;font-size:1.3rem" data-wiki="${esc(champ.Driver.url || '')}">${esc((champ.Driver.givenName || '?')[0])}${esc((champ.Driver.familyName || '?')[0])}</div>
         <div>
@@ -2013,7 +2017,7 @@ async function loadHistory({ signal = null } = {}) {
       data: b.drivers.slice(0, 8).map(x => Number(x.points) || 0),
       backgroundColor: '#e10600'
     }]);
-    ImageObserver.observeAll();
+    ImageObserver.observeAll(championCard);
   } catch {
     if (signal?.aborted) return;
     $('#historyTable').innerHTML = '<div class="error-box"><span class="prov-badge prov-unavail">НЕТ ДАННЫХ</span><p style="margin:8px 0 0">Не удалось загрузить историю сезона.</p></div>';
@@ -2860,9 +2864,12 @@ function drawSpeedMap(canvas, points, min, max) {
 }
 
 function renderTelemetry(containerId, tel, title = 'Лучший круг гонки') {
-  if (ChartLib.waiting()) return void ChartLib.then(() => renderTelemetry(containerId, tel, title));
   const box = document.getElementById(containerId);
   if (!box) return;
+  if (ChartLib.waiting()) return void ChartLib.then(() => {
+    if (box.isConnected) renderTelemetry(containerId, tel, title);
+  });
+  destroyChartsIn(box);
   if (!tel) {
     box.innerHTML = '<div class="empty">Телеметрия публикуется OpenF1 начиная с сезона 2023.</div>';
     return;
@@ -2888,6 +2895,7 @@ function renderTelemetry(containerId, tel, title = 'Лучший круг гон
     </div>`;
   drawSpeedMap(document.getElementById(`${containerId}Map`), tel.points, stats.min, stats.top);
   const labels = tel.samples.map(s => (s.dist / 1000).toFixed(2));
+  if (!window.Chart) return;
   new Chart(document.getElementById(`${containerId}Speed`), {
     type: 'line',
     data: {
@@ -3037,6 +3045,7 @@ async function renderComparison() {
   const ctx = state.pageData.compare;
   const out = $('#compareResult');
   if (!ctx || !out) return;
+  destroyChartsIn(out);
   const a = $('#compareA').value;
   const b = $('#compareB').value;
   if (!a || !b || a === b) {
@@ -3113,6 +3122,7 @@ function paintComparison(ctx, a, b, ra, rb) {
     </div>`;
   };
 
+  destroyChartsIn(out);
   out.innerHTML = `
     <div class="cmp-head">
       <div class="cmp-driver" style="--team:${colA}"><span class="eyebrow">${esc(sa?.Constructors?.[0]?.name || '')}</span><h2>${esc(driverName(sa?.Driver))}</h2></div>
@@ -3136,7 +3146,7 @@ function paintComparison(ctx, a, b, ra, rb) {
     let sum = 0;
     return allRounds.map(r => { sum += Number(rounds.get(String(r))?.race?.points) || 0; return sum; });
   };
-  if (state.charts.compareChart) state.charts.compareChart.destroy();
+  if (!window.Chart) return;
   state.charts.compareChart = new Chart($('#compareChart'), {
     type: 'line',
     data: {

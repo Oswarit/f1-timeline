@@ -2006,6 +2006,7 @@ function animateCountUp(el, endVal, { decimals = 0, duration = 600 } = {}) {
   }
   const startTime = performance.now();
   const step = now => {
+    if (!el.isConnected) return;
     const progress = Math.min(1, (now - startTime) / duration);
     const ease = 1 - Math.pow(1 - progress, 3);
     const current = end * ease;
@@ -2036,19 +2037,23 @@ const ImageObserver = {
       this.instance = new IntersectionObserver((entries, obs) => {
         entries.forEach(entry => {
           if (entry.isIntersecting) {
-            loadImage(entry.target);
             obs.unobserve(entry.target);
+            if (entry.target.isConnected) loadImage(entry.target);
           }
         });
       }, { rootMargin: '160px' });
     }
     return this.instance;
   },
-  observeAll() {
+  observeAll(root) {
     const io = this.get();
-    const imgs = $$('[data-wiki]:not([data-loaded])');
+    const imgs = root.querySelectorAll('[data-wiki]:not([data-loaded])');
     if (!io) { imgs.forEach(loadImage); return; }
     imgs.forEach(i => io.observe(i));
+  },
+  clear(root) {
+    if (!this.instance) return;
+    root.querySelectorAll('[data-wiki]:not([data-loaded])').forEach(el => this.instance.unobserve(el));
   }
 };
 
@@ -2079,9 +2084,11 @@ function chartAnimation(ms = 900) {
 }
 
 function drawChart(id, type, labels, datasets, opts = {}) {
-  if (ChartLib.waiting()) return void ChartLib.then(() => drawChart(id, type, labels, datasets, opts));
   const canvas = $('#' + id);
   if (!canvas) return;
+  if (ChartLib.waiting()) return void ChartLib.then(() => {
+    if (canvas.isConnected) drawChart(id, type, labels, datasets, opts);
+  });
   if (!window.Chart) {
     const box = canvas.closest('.chart-box') || canvas.parentElement;
     if (box) {
@@ -2323,8 +2330,8 @@ function renderWeekend(race, races) {
   const fold = $('#weekendFold'), line = $('#nextSession'), box = $('#raceWeekendContainer');
   clearTimeout(renderWeekend.timer);
   fold.hidden = !race;
-  clearInterval(window.countdownTimer);
-  window.countdownTimer = null;
+  stopCountdown();
+  countdownTarget = null;
   const timer = $('#countdownBox'), label = $('#countdownLabel');
   timer.hidden = label.hidden = true;
   if (!race) { line.textContent = ''; box.replaceChildren(); return; }
@@ -2387,6 +2394,7 @@ function renderNext(races) {
   const n = nextRace(races);
   renderWeekend(n, races);
   if (!n) {
+    GhostLap.stop($('#nextTrack'));
     $('#heroLapHud').replaceChildren();
     $('#nextTrack').removeAttribute('data-drawn');
     if (!races?.length) {
@@ -2432,8 +2440,17 @@ function renderNext(races) {
 
 }
 
+let countdownTarget = null;
+
+function stopCountdown() {
+  clearInterval(window.countdownTimer);
+  window.countdownTimer = null;
+}
+
 function startCountdown(t) {
-  if (window.countdownTimer) clearInterval(window.countdownTimer);
+  countdownTarget = t;
+  stopCountdown();
+  if (state.tab !== 'home') return;
   const tick = () => {
     const diff = t - Date.now();
     if (diff <= 0) {
@@ -2441,7 +2458,7 @@ function startCountdown(t) {
       $('#cdHours').textContent = '00';
       $('#cdMins').textContent = '00';
       $('#cdSecs').textContent = '00';
-      clearInterval(window.countdownTimer);
+      stopCountdown();
       return;
     }
     const days = Math.floor(diff / 86400000);
@@ -2461,8 +2478,8 @@ function startCountdown(t) {
     put('#cdMins', pad(mins));
     put('#cdSecs', pad(secs));
   };
-  tick();
   window.countdownTimer = setInterval(tick, 1000);
+  tick();
 }
 
 function resolveCanonicalCircuitId(circuit) {
@@ -2679,7 +2696,9 @@ function renderDrivers(list, season = state.season) {
 
   const maxPoints = Number(list[0]?.points) || 1;
 
-  $('#driverGrid').innerHTML = filtered.length ? filtered.map((x, idx) => {
+  const grid = $('#driverGrid');
+  ImageObserver.clear(grid);
+  grid.innerHTML = filtered.length ? filtered.map((x, idx) => {
     const d = x.Driver;
     const initials = `${(d.givenName || '?')[0]}${(d.familyName || '?')[0]}`;
     const tName = x.Constructors?.[0]?.name || '—';
@@ -2710,7 +2729,7 @@ function renderDrivers(list, season = state.season) {
   }).join('') : '<div class="empty">Пилоты не найдены по заданному фильтру.</div>';
 
   paintHeadshots();
-  ImageObserver.observeAll();
+  ImageObserver.observeAll(grid);
 }
 
 const TEAM_LOGO_SLUGS = {
@@ -3109,6 +3128,16 @@ function pushModalHistoryEntry() {
   } catch {}
 }
 
+function destroyChartsIn(root) {
+  if (!window.Chart) return;
+  root.querySelectorAll('canvas').forEach(canvas => {
+    const chart = Chart.getChart(canvas);
+    if (!chart) return;
+    chart.destroy();
+    if (state.charts[canvas.id] === chart) delete state.charts[canvas.id];
+  });
+}
+
 function openModal(title, body, { dossier = false } = {}) {
   const modal = $('#modal');
   if (!modal) return;
@@ -3133,16 +3162,9 @@ function openModal(title, body, { dossier = false } = {}) {
     window._driverModalTimer = null;
   }
 
-  ['driverChart', 'constructorChart', 'driverProgressionChart'].forEach(cid => {
-    if (state.charts[cid]) {
-      try { state.charts[cid].destroy(); } catch(e) {}
-      delete state.charts[cid];
-    }
-    const c = document.getElementById(cid);
-    if (c && window.Chart && typeof Chart.getChart === 'function') {
-      try { Chart.getChart(c)?.destroy(); } catch(e) {}
-    }
-  });
+  const modalBody = $('#modalBody');
+  destroyChartsIn(modalBody);
+  ImageObserver.clear(modalBody);
 
   if (!modal.classList.contains('open')) {
     lastModalFocus = document.activeElement;
@@ -3154,7 +3176,7 @@ function openModal(title, body, { dossier = false } = {}) {
   }
 
   $('#modalTitle').innerHTML = title;
-  $('#modalBody').innerHTML = body;
+  modalBody.innerHTML = body;
   if (Deep.next && Date.now() - Deep.next.t < 6000) { Deep.mark(Deep.next.path); Deep.next = null; }
   const wasOpen = modal.classList.contains('open');
   modal.classList.add('open');
@@ -3167,7 +3189,7 @@ function openModal(title, body, { dossier = false } = {}) {
   // с клавиатуры фокус на «×» (виден), после касания или клика — на само окно, без красного кольца на кнопке
   if (InputMode.keyboard) $('#modalClose').focus({ preventScroll: true });
   else { const box = $('#modalBox'); if (box) { box.setAttribute('tabindex', '-1'); box.focus({ preventScroll: true }); } }
-  ImageObserver.observeAll();
+  ImageObserver.observeAll(modalBody);
 
   if (window._modalFocusTrapHandler) {
     document.removeEventListener('keydown', window._modalFocusTrapHandler);
@@ -3243,40 +3265,8 @@ function closeModal({ fromPopState = false } = {}) {
   }
 
   const mb = $('#modalBody');
-  ['driverChart', 'constructorChart', 'driverProgressionChart'].forEach(cid => {
-    if (state.charts[cid]) {
-      try {
-        state.charts[cid].stop?.();
-        state.charts[cid].destroy();
-      } catch(e) {}
-      state.charts[cid] = null;
-      delete state.charts[cid];
-    }
-    const c = document.getElementById(cid);
-    if (c && window.Chart && typeof Chart.getChart === 'function') {
-      try {
-        const inst = Chart.getChart(c);
-        if (inst) {
-          inst.stop?.();
-          inst.destroy();
-        }
-      } catch(e) {}
-    }
-  });
-
-  if (mb) {
-    mb.querySelectorAll('canvas').forEach(c => {
-      if (window.Chart && typeof Chart.getChart === 'function') {
-        try {
-          const inst = Chart.getChart(c);
-          if (inst) {
-            inst.stop?.();
-            inst.destroy();
-          }
-        } catch(e) {}
-      }
-    });
-  }
+  destroyChartsIn(mb);
+  ImageObserver.clear(mb);
 
   modal.classList.remove('open', 'dossier');
   document.body.style.position = '';
@@ -4273,11 +4263,13 @@ const PosHistory = {
   async show(season) {
     const box = $('#posHistoryBox');
     if (!box) return;
+    destroyChartsIn(box);
     box.innerHTML = '<div class="loading">Загружаем зачёт после каждого этапа… <span id="posHistoryN"></span></div>';
+    const loading = box.firstElementChild;
     try {
-      const data = await this.load(season, (d, t) => { const el = $('#posHistoryN'); if (el) el.textContent = `${d} из ${t}`; });
+      const data = await this.load(season, (d, t) => { const el = loading.querySelector('#posHistoryN'); if (el) el.textContent = `${d} из ${t}`; });
+      if (box.firstElementChild !== loading || Number($('#standingsSeason')?.value) !== season) return;
       if (!data) { box.innerHTML = '<div class="empty">Для динамики нужно хотя бы два завершённых этапа.</div>'; return; }
-      if (Number($('#standingsSeason')?.value) !== season) return;
       const failed = data.lists.filter(x => !x).length;
       const top = data.finalRows.slice(0, 8);
       const labels = data.lists.map((_, i) => String(i + 1));
@@ -4292,6 +4284,8 @@ const PosHistory = {
           data: data.lists.map(l => { const r = l?.DriverStandings?.find(x => x.Driver.driverId === id); return r ? Number(r.position) : null; })
         };
       });
+      await ChartLib.load();
+      if (box.firstElementChild !== loading || Number($('#standingsSeason')?.value) !== season) return;
       box.innerHTML = `<div style="height:340px;position:relative"><canvas id="posHistoryChart"></canvas></div>${failed ? `<p class="subtle" style="font-size:12px;color:var(--amber,#ffb800)">Не удалось загрузить этапов: ${failed}.</p>` : ''}<p class="subtle" style="font-size:12px;margin:8px 0 0">Место в личном зачёте после каждого этапа, восемь лучших пилотов сезона. Подписи справа — финальное место; пунктир — второй пилот той же команды. Источник: Jolpica F1.</p>`;
       if (!PosHistory._registered && window.Chart?.register) { PosHistory._registered = true; Chart.register({
         id: 'endLabels',
@@ -4317,6 +4311,7 @@ const PosHistory = {
         plugins: { legend: { display: false }, endLabels: { enabled: true }, tooltip: { callbacks: { label: c => `${c.dataset.label}: ${c.parsed.y}-е место` } } }
       });
     } catch {
+      if (box.firstElementChild !== loading) return;
       box.innerHTML = '<div class="empty">Не удалось загрузить зачёт по этапам: Jolpica не ответила.</div>';
     }
   }
@@ -4605,6 +4600,9 @@ const GhostLap = {
     hud.querySelector('.lap-btn').onclick = () => (box._ghostRun ? this.stop(box, true) : this.run(box));
   },
   stop(box, reset = false) {
+    if (!box) return;
+    clearTimeout(box._ghostCleanup);
+    box._ghostCleanup = null;
     const run = box._ghostRun;
     if (run) { cancelAnimationFrame(run.raf); box._ghostRun = null; }
     box.querySelector('.t-ghost')?.remove();
@@ -4620,7 +4618,7 @@ const GhostLap = {
     const d = g && this.data(g.canon);
     const path = box.querySelector('path.t-base, path.track-base-path');
     const svg = path?.ownerSVGElement;
-    if (!d || !path || !svg || typeof path.getTotalLength !== 'function') return;
+    if (state.tab !== 'home' || !d || !path || !svg || typeof path.getTotalLength !== 'function') return;
     this.stop(box);
     const len = path.getTotalLength();
     const dot = document.createElementNS('http://www.w3.org/2000/svg', 'circle');
@@ -4650,7 +4648,7 @@ const GhostLap = {
       }
       if (t < d.total) { box._ghostRun.raf = requestAnimationFrame(frame); return; }
       box._ghostRun = null;
-      setTimeout(() => { if (!box._ghostRun) { dot.remove(); box.classList.remove('sector-focus-s1', 'sector-focus-s2', 'sector-focus-s3'); const b = g.hud.querySelector('.lap-btn'); if (b) b.textContent = '▶ Круг'; } }, 1200);
+      box._ghostCleanup = setTimeout(() => this.stop(box), 1200);
     };
     box._ghostRun = { raf: requestAnimationFrame(frame) };
   },
@@ -4672,7 +4670,7 @@ function startTrackLap(box) {
   const anim = car?.querySelector('animateMotion');
   if (!anim || typeof anim.beginElement !== 'function') return;
   setTimeout(() => {
-    if (!box.isConnected || !car.isConnected) return;
+    if (state.tab !== 'home' || !box.isConnected || !car.isConnected) return;
     if (GhostLap.auto(box)) return;      // the real lap replaces the decorative run where it is known
     car.classList.add('on');
     try { anim.beginElement(); } catch {}
@@ -4853,11 +4851,6 @@ const LazyMod = {
       });
     }
     return this._job;
-  },
-  warm() {
-    if (!SITE?.lazy) return;
-    const go = () => this.load().catch(() => {});
-    setTimeout(go, 5000);
   }
 };
 
@@ -5449,17 +5442,22 @@ async function loadDriversPage({ signal = null } = {}) {
 
   const fastDrivers = (state.standings?.season === season ? state.standings.drivers : null) ||
                       readDrivers(readSnapshot(`${season}/driverstandings.json`)?.data);
-  if (fastDrivers?.length) {
+  state.driverPage = fastDrivers;
+  if (fastDrivers.length) {
     renderDrivers(fastDrivers, season);
   } else {
-    $('#driverGrid').innerHTML = Skeletons.cards(8);
+    const grid = $('#driverGrid');
+    ImageObserver.clear(grid);
+    grid.innerHTML = Skeletons.cards(8);
   }
   try {
     const b = await loadSeasonBundle(season, { signal });
     if (signal?.aborted || Number($('#driverSeason').value) !== season) return;
     state.driverPage = b.drivers;
     state.pageData.drivers = { season, b };
-    renderDrivers(b.drivers, season);
+    if (!fastDrivers.length || (fastDrivers !== b.drivers && JSON.stringify(fastDrivers) !== JSON.stringify(b.drivers))) {
+      renderDrivers(b.drivers, season);
+    }
   } catch {
     if (signal?.aborted) return;
     if (!$('#driverGrid .driver-card')) {
@@ -5470,7 +5468,7 @@ async function loadDriversPage({ signal = null } = {}) {
 
 async function loadTeamsPage(...args) { const self = loadTeamsPage; await LazyMod.load(); if (loadTeamsPage === self) throw new Error("loadTeamsPage: second script missing"); return loadTeamsPage(...args); }
 
-async function loadHistory(...args) { const self = loadHistory; await LazyMod.load(); if (loadHistory === self) throw new Error("loadHistory: second script missing"); return loadHistory(...args); }
+async function loadHistory(...args) { const self = loadHistory; await Promise.all([LazyMod.load(), ChartLib.load()]); if (loadHistory === self) throw new Error("loadHistory: second script missing"); return loadHistory(...args); }
 
 let _currentTabAbortController = null;
 let _currentVt = null;
@@ -5483,6 +5481,12 @@ async function switchTab(tab, { fromPopState = false } = {}) {
   setTimeout(() => Motion.reveal(tab), 700);
   setTimeout(() => Motion.reveal(tab), 2200);
   state.tab = tab;
+  if (prevTab === 'home' && tab !== 'home') {
+    stopCountdown();
+    GhostLap.stop($('#nextTrack'), true);
+  } else if (prevTab !== 'home' && tab === 'home' && countdownTarget !== null) {
+    startCountdown(countdownTarget);
+  }
   setTimeout(() => ProvBar.render(tab), 0);
   state._tabGeneration = (state._tabGeneration || 0) + 1;
   const gen = state._tabGeneration;
@@ -6343,9 +6347,11 @@ async function loadLapPositions(...args) { const self = loadLapPositions; await 
 if (typeof window !== 'undefined') window.loadLapPositions = loadLapPositions;
 
 function renderPositionsChart(containerId, model) {
-  if (ChartLib.waiting()) return void ChartLib.then(() => renderPositionsChart(containerId, model));
   const box = document.getElementById(containerId);
   if (!box) return;
+  if (ChartLib.waiting()) return void ChartLib.then(() => {
+    if (box.isConnected) renderPositionsChart(containerId, model);
+  });
   if (state.charts['positionsChart']) {
     try { state.charts['positionsChart'].stop?.(); state.charts['positionsChart'].destroy(); } catch {}
     delete state.charts['positionsChart'];
@@ -6577,7 +6583,7 @@ if (typeof window !== 'undefined') window.renderPositionsChart = renderPositions
 
 // «Сравнить с…» из личного дела: окно закрывается, «Сравнение» открывается с этим пилотом и напарником
 
-async function loadComparePage(...args) { const self = loadComparePage; await LazyMod.load(); if (loadComparePage === self) throw new Error("loadComparePage: second script missing"); return loadComparePage(...args); }
+async function loadComparePage(...args) { const self = loadComparePage; await Promise.all([LazyMod.load(), ChartLib.load()]); if (loadComparePage === self) throw new Error("loadComparePage: second script missing"); return loadComparePage(...args); }
 
 async function renderComparison(...args) { const self = renderComparison; await LazyMod.load(); if (renderComparison === self) throw new Error("renderComparison: second script missing"); return renderComparison(...args); }
 
@@ -7609,6 +7615,7 @@ function paintHeadshots() {
     const url = Headshots.url(el.dataset.code, 2);
     if (!url) return;
     el.dataset.photo = '1';
+    ImageObserver.instance?.unobserve(el);
     el.removeAttribute('data-wiki');
     el.classList.add('has-photo');
     const fallback = [...el.childNodes];
@@ -7784,11 +7791,16 @@ function stewardEvents(messages, driversByNum = {}) {
   if (startDeep) { try { history.replaceState(null, '', SITE ? SITE.base + (startTab && startTab !== 'home' ? startTab + '/' : '') : location.pathname + location.search); } catch {} }   // Back must lead to a clean address
   if (startTab && startTab !== 'home') switchTab(startTab);
   document.body.dataset.booted = '1';
-  try { LazyMod.warm(); } catch {}
   // pointing at a secondary tab or a card fetches the code of the windows ahead of the click (fast connections only)
-  if (SITE?.lazy && !navigator.connection?.saveData) document.addEventListener('pointerover', e => { if (e.target.closest?.('[data-tab], .driver-card, .team-card, .race-card, .track-catalog-card')) LazyMod.load().catch(() => {}); }, { passive: true, once: true });
+  if (SITE?.lazy && !navigator.connection?.saveData) {
+    const preloadOnHover = e => {
+      if (e.pointerType === 'touch' || !e.target.closest?.('[data-tab], .driver-card, .team-card, .race-card, .track-catalog-card')) return;
+      document.removeEventListener('pointerover', preloadOnHover);
+      LazyMod.load().catch(() => {});
+    };
+    document.addEventListener('pointerover', preloadOnHover, { passive: true });
+  }
   await loadHome();
-  if (SITE) ChartLib.load();
   if (startDeep) Deep.open(startDeep);
   const runIdle = typeof requestIdleCallback !== 'undefined' ? cb => requestIdleCallback(cb, { timeout: 1500 }) : cb => setTimeout(cb, 120);
   runIdle(async () => {
