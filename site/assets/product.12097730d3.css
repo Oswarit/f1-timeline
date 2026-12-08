@@ -1,0 +1,17 @@
+.product-form { margin-top: .75rem; }
+.product-weekend { font-weight: 700; margin-bottom: .75rem; }
+.product-select-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: .75rem 1rem; }
+.product-select-grid label { display: grid; gap: .35rem; min-width: 0; }
+.product-select-grid select { width: 100%; min-width: 0; }
+.product-rule { margin: .85rem 0 0; }
+.product-status { min-height: 1.25em; }
+.product-history h3 { margin-bottom: .35rem; }
+.product-history details { padding: .5em 0; border-top: 1px solid var(--border, #363e4d); }
+.product-history summary { cursor: pointer; }
+.product-history ul { margin: .35rem 0; padding-left: 1.4rem; }
+.product-news-list { list-style: none; padding: 0; margin: .5rem 0; }
+.product-news-list li { padding: .55rem 0; overflow-wrap: anywhere; }
+.product-news-list li + li { border-top: 1px solid var(--border, #363e4d); }
+.product-news-list a { font-weight: 650; color: inherit; text-decoration: underline; text-underline-offset: .15em; }
+.product-news-list small { display: block; margin-top: .2em; }
+.product-news-filter { display: inline-flex; align-items: center; gap: .4em; }

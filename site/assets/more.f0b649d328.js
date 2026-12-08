@@ -206,14 +206,86 @@ function generateRaceStrategy(pitStops, results, season = null, openF1Stints = n
   `;
 }
 
-async function loadRaceControlEvents(season, race) {
-  const session = await findOpenF1Session(season, race);
-  if (!session) return { status: 'UNAVAILABLE', events: [] };
-  const sKey = String(session.session_key);
-  if (_openF1RcBySession.has(sKey)) return _openF1RcBySession.get(sKey);
+async function showShareableRaceReport(race, winner, results = [], pitStops = []) {
+  if (!race) return;
+  const raceSeason = Number(race.season || state.season);
+  const winnerObj = winner || results[0] || null;
+  const winnerName = winnerObj ? driverName(winnerObj.Driver) : (results.length ? '—' : 'Не загружено');
+  const fastest = findOfficialFastestLap(results);
+  const flText = fastest
+    ? `${driverName(fastest.Driver)} (${fastest.FastestLap?.Time?.time || '—'})`
+    : (raceSeason < 2004 ? 'Не регистрировался (до 2004 г.)' : (results.length ? '—' : 'Не загружено'));
+  const pitCountText = pitStops.length
+    ? `${pitStops.length}`
+    : (raceSeason < 2011 ? 'Нет данных (до 2011 г.)' : (results.length ? '0' : 'Не загружено'));
+  const medals = ['🥇', '🥈', '🥉'];
+  const top3 = results.slice(0, 3).map((r, i) => `${medals[i] || `P${r.position}`} P${r.position}: ${driverName(r.Driver)} (${r.Constructor?.name || '—'}) — ${r.Time?.time || r.status || `${r.points} pts`}`).join('\n');
+  const top5 = results.slice(0, 5).map(r => `  P${r.position}: ${driverName(r.Driver)} (${r.Constructor?.name || '—'}) - ${r.points} pts`).join('\n');
+  const shareUrl = (typeof window !== 'undefined' && window.location?.href) ? window.location.href : './f1_timeline.html';
+  const report = [
+    `🏎️ F1 RACE REPORT: ${ruGP(race.raceName)} (${raceSeason || state.season})`,
+    `Автодром: ${race.Circuit?.circuitName || '—'} · Дата: ${fmtSchedule(race)}`,
+    `🏆 Победитель: ${winnerName} (${winnerObj?.Constructor?.name || '—'})`,
+    `🏁 Подиум (Топ-3):`,
+    top3 || '  (Результаты формируются)',
+    `Лучший круг: ${flText}`,
+    `🔧 Всего пит-стопов: ${pitCountText}`,
+    `\n🏁 ТОП-5 ФИНИШЁРОВ:`,
+    top5 || '  (Результаты формируются)',
+    `🔗 ${shareUrl}`,
+    `Сгенерировано в F1 Timeline 2.0`
+  ].join('\n');
 
-  const p = (async () => {
-    const messages = await openF1Get(`race_control?session_key=${session.session_key}`);
+  const copyFallback = async () => {
+    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
+      try {
+        await navigator.clipboard.writeText(report);
+        toast('Результаты гонки скопированы в буфер обмена');
+        return true;
+      } catch {}
+    }
+    toast('Результаты гонки подготовлены для шеринга');
+    return false;
+  };
+
+  if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
+    try {
+      await navigator.share({
+        title: `${ruGP(race.raceName)} (${raceSeason}) — Результаты F1`,
+        text: report,
+        url: shareUrl
+      });
+      toast('Результаты гонки отправлены');
+      return report;
+    } catch (err) {
+      if (err && err.name === 'AbortError') return report;
+      await copyFallback();
+      return report;
+    }
+  }
+
+  await copyFallback();
+  return report;
+}
+
+function withTimeout(fnOrPromise, ms = CONFIG.timeout) {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(new Error('timeout')), ms);
+  const promise = typeof fnOrPromise === 'function' ? fnOrPromise(ctrl.signal) : fnOrPromise;
+  return Promise.race([
+    promise,
+    new Promise((_, reject) => {
+      ctrl.signal.addEventListener('abort', () => reject(new Error('timeout')), { once: true });
+    })
+  ]).finally(() => clearTimeout(timer));
+}
+
+async function loadRaceControlEvents(season, race) {
+  const signal = window._modalAbortController?.signal;
+  const session = await findOpenF1Session(season, race, 'Race', { signal });
+  if (!session) return { status: 'UNAVAILABLE', events: [] };
+  const messages = await openF1Get(`race_control?session_key=${session.session_key}`, null, { signal, season });
+  if (!messages.length) return { status: 'UNAVAILABLE', events: [] };
   const events = [];
   messages.forEach(m => {
     const text = String(m.message || '').toUpperCase();
@@ -237,14 +309,8 @@ async function loadRaceControlEvents(season, race) {
       locationStatus: 'UNAVAILABLE'
     });
   });
-    events.push(...stewardEvents(messages));
-    return { status: 'OK', events };
-  })().catch(err => {
-    _openF1RcBySession.delete(sKey);
-    throw err;
-  });
-  _openF1RcBySession.set(sKey, p);
-  return p;
+  events.push(...stewardEvents(messages));
+  return { status: 'OK', events };
 }
 
 function teamCarUrl(constructor, season) {
@@ -2024,6 +2090,106 @@ async function loadHistory({ signal = null } = {}) {
   }
 }
 
+async function exportUpdatedHtmlFile() {
+  try {
+    toast('Формирование обновлённого HTML файла…');
+
+    const idbEntries = (typeof f1IdbStore !== 'undefined' && f1IdbStore.getAll)
+      ? await f1IdbStore.getAll()
+      : [];
+
+    const currentSnap = getEmbeddedSnapshot() || {};
+    const endpointsMap = Object.assign({}, currentSnap.endpoints || {});
+
+    let newEntriesCount = 0;
+    for (const item of idbEntries) {
+      if (item && item.path && item.data) {
+        const clean = String(item.path).replace(/^\/+/, '');
+        endpointsMap[clean] = item.data;
+        newEntriesCount++;
+      }
+    }
+
+    const seasonsSet = new Set(currentSnap._metadata?.seasons || [2018, 2019, 2020, 2021, 2022, 2023, 2024, 2025, 2026]);
+    for (const key of Object.keys(endpointsMap)) {
+      const match = key.match(/^(\d{4})/);
+      if (match) seasonsSet.add(Number(match[1]));
+    }
+    const seasons = Array.from(seasonsSet).sort((a, b) => a - b);
+
+    const mergedSnapshot = [{
+      _metadata: {
+        generatedAt: new Date().toISOString(),
+        version: '2.2-embedded-full',
+        seasons,
+        source: 'Jolpica F1 API + Ergast Database Archive + Embedded Snapshot + Local IndexedDB Sync',
+        totalEndpoints: Object.keys(endpointsMap).length
+      },
+      endpoints: endpointsMap
+    }];
+
+    const serializedSnapshot = JSON.stringify(mergedSnapshot);
+    const safeSnapshotJson = serializedSnapshot.replace(/</g, '\\u003c');
+
+    let fullHtml = '';
+    try {
+      if (typeof window !== 'undefined' && window.location && window.location.href) {
+        const resp = await fetch(window.location.href);
+        if (resp.ok) {
+          const rawHtml = await resp.text();
+          const snapTagRegex = new RegExp('<' + 'script\\s+type="application/json"\\s+id="f1-snapshot">[\\s\\S]*?<\\/' + 'script>', 'i');
+          if (snapTagRegex.test(rawHtml)) {
+            fullHtml = rawHtml.replace(
+              snapTagRegex,
+              () => '<' + 'script type="application/json" id="f1-snapshot">\n' + safeSnapshotJson + '\n<' + '/script>'
+            );
+          }
+        }
+      }
+    } catch (fetchErr) {
+      console.warn('Fetch template fallback to DOM outerHTML:', fetchErr);
+    }
+
+    if (!fullHtml) {
+      const docClone = document.documentElement.cloneNode(true);
+      docClone.querySelectorAll('.modal').forEach(m => { m.style.display = 'none'; });
+      const toastEl = docClone.querySelector('#toast');
+      if (toastEl) {
+        toastEl.hidden = true;
+        toastEl.textContent = '';
+      }
+
+      const snapEl = docClone.querySelector('#f1-snapshot');
+      if (snapEl) {
+        snapEl.textContent = '\n' + safeSnapshotJson + '\n';
+      }
+
+      fullHtml = `<!DOCTYPE html>\n` + docClone.outerHTML;
+    }
+
+    const blob = new Blob([fullHtml], { type: 'text/html;charset=utf-8' });
+    const blobUrl = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = blobUrl;
+    const dateStr = new Date().toISOString().slice(0, 10);
+    a.download = `f1_timeline_synced_${dateStr}.html`;
+    document.body.appendChild(a);
+    a.click();
+
+    setTimeout(() => {
+      document.body.removeChild(a);
+      URL.revokeObjectURL(blobUrl);
+    }, 2000);
+
+    toast(`Экспорт завершён: ${Object.keys(endpointsMap).length} эндпоинтов встроено (+${newEntriesCount} из IndexedDB)`);
+    return true;
+  } catch (err) {
+    console.error('exportUpdatedHtmlFile failed:', err);
+    toast('Ошибка при экспорте HTML файла. Подробности в консоли.');
+    return false;
+  }
+}
+
 function getOfflineSimulatedWeather() {
   return { current: {}, isUnavailable: true };
 }
@@ -2037,138 +2203,110 @@ async function fetchCircuitWeather(lat, lon, date = null, session = 'Race', circ
   const sTimeStr = sessionTime ? String(sessionTime).replace(/[^0-9:]/g, '') : 'none';
   const key = `weather:${cId}:${dateStr}:${sessionName}:${sTimeStr}:${coordsStr}`;
   const cached = readCache(key, { maxAgeMs: 20 * 60 * 1000, allowStale: false });
-  if (cached) return cached.data;
+  if (Number.isFinite(cached?.data?.current?.temperature_2m)) return { ...cached.data, fromCache: true };
   if (signal?.aborted) return getOfflineSimulatedWeather(lat, lon, date);
 
   const isHistorical = date && (new Date(date).getTime() < Date.now() - 24 * 3600 * 1000);
 
   if (isHistorical && /^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
-    let onAbort = null;
     try {
       const archUrl = `https://archive-api.open-meteo.com/v1/archive?latitude=${lat}&longitude=${lon}&start_date=${dateStr}&end_date=${dateStr}&hourly=temperature_2m,soil_temperature_0_to_7cm,direct_normal_irradiance,precipitation,wind_speed_10m,wind_direction_10m,relative_humidity_2m,cloud_cover&timezone=auto`;
-      const ctrl = new AbortController();
-      const tId = setTimeout(() => ctrl.abort(), 2500);
-      if (signal) {
-        onAbort = () => ctrl.abort();
-        signal.addEventListener('abort', onAbort, { once: true });
-      }
-      const res = await fetch(archUrl, { signal: ctrl.signal });
-      clearTimeout(tId);
-      if (signal && onAbort) signal.removeEventListener('abort', onAbort);
-      if (signal?.aborted) return getOfflineSimulatedWeather(lat, lon, date);
-      if (res.ok) {
-        const data = await res.json();
-        if (data.hourly) {
-          const h = data.hourly;
-          let idx = 14; // Default midday 14:00 local
-          let isApprox = true;
-          if (sessionTime && typeof sessionTime === 'string') {
-            const parts = sessionTime.split(':');
-            const hour = parseInt(parts[0], 10);
-            const minute = parts.length > 1 ? parseInt(parts[1], 10) : 0;
-            if (!isNaN(hour) && hour >= 0 && hour < 24) {
-              const roundedHour = (!isNaN(minute) && minute >= 30) ? Math.min(23, hour + 1) : hour;
-              idx = roundedHour;
-              isApprox = false;
-            }
+      const report = await DataGateway.network('meteo', archUrl, { signal, timeout: 2500, retries: 0, priority: true });
+      if (!Array.isArray(report?.hourly?.time) || !report.hourly.time.length || !report.hourly.temperature_2m?.some(Number.isFinite)) throw new DataRequestError('Метеоданные не опубликованы');
+      const data = { ...report };
+      if (data.hourly) {
+        const h = data.hourly;
+        let idx = 14; // Default midday 14:00 local
+        let isApprox = true;
+        if (sessionTime && typeof sessionTime === 'string') {
+          const parts = sessionTime.split(':');
+          const hour = parseInt(parts[0], 10);
+          const minute = parts.length > 1 ? parseInt(parts[1], 10) : 0;
+          if (!isNaN(hour) && hour >= 0 && hour < 24) {
+            const roundedHour = (!isNaN(minute) && minute >= 30) ? Math.min(23, hour + 1) : hour;
+            idx = roundedHour;
+            isApprox = false;
           }
-          idx = Math.min(idx, (h.time ? h.time.length - 1 : 14));
-          data.current = {
-            temperature_2m: h.temperature_2m ? h.temperature_2m[idx] : null,
-            surface_proxy: h.soil_temperature_0_to_7cm ? h.soil_temperature_0_to_7cm[idx] : null,
-            direct_normal_irradiance: h.direct_normal_irradiance ? h.direct_normal_irradiance[idx] : null,
-            relative_humidity_2m: h.relative_humidity_2m ? h.relative_humidity_2m[idx] : null,
-            precipitation_probability: null, // Historical ERA5 archive does not provide precipitation probability
-            precipitation: h.precipitation ? h.precipitation[idx] : 0.0,
-            cloud_cover: h.cloud_cover ? h.cloud_cover[idx] : null,
-            wind_speed_10m: h.wind_speed_10m ? h.wind_speed_10m[idx] : null,
-            wind_direction_10m: h.wind_direction_10m ? h.wind_direction_10m[idx] : null
-          };
-          data.isHistorical = true;
-          data.isApproximate = isApprox;
-          data.sessionHour = idx;
         }
-        writeCache(key, data);
-        return data;
+        idx = Math.min(idx, (h.time ? h.time.length - 1 : 14));
+        data.current = {
+          temperature_2m: h.temperature_2m ? h.temperature_2m[idx] : null,
+          surface_proxy: h.soil_temperature_0_to_7cm ? h.soil_temperature_0_to_7cm[idx] : null,
+          direct_normal_irradiance: h.direct_normal_irradiance ? h.direct_normal_irradiance[idx] : null,
+          relative_humidity_2m: h.relative_humidity_2m ? h.relative_humidity_2m[idx] : null,
+          precipitation_probability: null, // Historical ERA5 archive does not provide precipitation probability
+          precipitation: h.precipitation ? h.precipitation[idx] : 0.0,
+          cloud_cover: h.cloud_cover ? h.cloud_cover[idx] : null,
+          wind_speed_10m: h.wind_speed_10m ? h.wind_speed_10m[idx] : null,
+          wind_direction_10m: h.wind_direction_10m ? h.wind_direction_10m[idx] : null
+        };
+        data.isHistorical = true;
+        data.isApproximate = isApprox;
+        data.sessionHour = idx;
       }
-    } catch (e) {
-      if (signal && onAbort) signal.removeEventListener('abort', onAbort);
-    }
+      if (!Number.isFinite(data.current?.temperature_2m)) throw new DataRequestError('Метеоданные не опубликованы');
+      const ts = Date.now();
+      Health.recordData('meteo', ts);
+      writeCache(key, data, { provider: 'meteo', receivedAt: ts, lastSuccessAt: ts });
+      return data;
+    } catch { /* The last usable weather report remains cached. */ }
   } else if (/^\d{4}-\d{2}-\d{2}$/.test(dateStr)) {
-    let onAbort = null;
     try {
       const forecastUrl = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&hourly=temperature_2m,relative_humidity_2m,precipitation,precipitation_probability,cloud_cover,wind_speed_10m,wind_direction_10m,direct_normal_irradiance&start_date=${dateStr}&end_date=${dateStr}&timezone=auto`;
-      const ctrl = new AbortController();
-      const tId = setTimeout(() => ctrl.abort(), 2500);
-      if (signal) {
-        onAbort = () => ctrl.abort();
-        signal.addEventListener('abort', onAbort, { once: true });
-      }
-      const res = await fetch(forecastUrl, { signal: ctrl.signal });
-      clearTimeout(tId);
-      if (signal && onAbort) signal.removeEventListener('abort', onAbort);
-      if (signal?.aborted) return getOfflineSimulatedWeather(lat, lon, date);
-      if (res.ok) {
-        const data = await res.json();
-        if (data.hourly) {
-          const h = data.hourly;
-          let idx = 14;
-          if (sessionTime && typeof sessionTime === 'string') {
-            const parts = sessionTime.split(':');
-            const hour = parseInt(parts[0], 10);
-            const minute = parts.length > 1 ? parseInt(parts[1], 10) : 0;
-            if (!isNaN(hour) && hour >= 0 && hour < 24) {
-              idx = (!isNaN(minute) && minute >= 30) ? Math.min(23, hour + 1) : hour;
-            }
+      const report = await DataGateway.network('meteo', forecastUrl, { signal, timeout: 2500, retries: 0, priority: true });
+      if (!Array.isArray(report?.hourly?.time) || !report.hourly.time.length || !report.hourly.temperature_2m?.some(Number.isFinite)) throw new DataRequestError('Метеоданные не опубликованы');
+      const data = { ...report };
+      if (data.hourly) {
+        const h = data.hourly;
+        let idx = 14;
+        if (sessionTime && typeof sessionTime === 'string') {
+          const parts = sessionTime.split(':');
+          const hour = parseInt(parts[0], 10);
+          const minute = parts.length > 1 ? parseInt(parts[1], 10) : 0;
+          if (!isNaN(hour) && hour >= 0 && hour < 24) {
+            idx = (!isNaN(minute) && minute >= 30) ? Math.min(23, hour + 1) : hour;
           }
-          idx = Math.min(idx, (h.time ? h.time.length - 1 : 14));
-          data.current = {
-            temperature_2m: h.temperature_2m ? h.temperature_2m[idx] : null,
-            surface_proxy: null,
-            direct_normal_irradiance: h.direct_normal_irradiance ? h.direct_normal_irradiance[idx] : null,
-            relative_humidity_2m: h.relative_humidity_2m ? h.relative_humidity_2m[idx] : null,
-            precipitation_probability: h.precipitation_probability ? h.precipitation_probability[idx] : null,
-            precipitation: h.precipitation ? h.precipitation[idx] : 0.0,
-            cloud_cover: h.cloud_cover ? h.cloud_cover[idx] : null,
-            wind_speed_10m: h.wind_speed_10m ? h.wind_speed_10m[idx] : null,
-            wind_direction_10m: h.wind_direction_10m ? h.wind_direction_10m[idx] : null
-          };
-          data.isHistorical = false;
-          data.isHourlyForecast = true;
-          data.sessionHour = idx;
         }
-        writeCache(key, data);
-        return data;
+        idx = Math.min(idx, (h.time ? h.time.length - 1 : 14));
+        data.current = {
+          temperature_2m: h.temperature_2m ? h.temperature_2m[idx] : null,
+          surface_proxy: null,
+          direct_normal_irradiance: h.direct_normal_irradiance ? h.direct_normal_irradiance[idx] : null,
+          relative_humidity_2m: h.relative_humidity_2m ? h.relative_humidity_2m[idx] : null,
+          precipitation_probability: h.precipitation_probability ? h.precipitation_probability[idx] : null,
+          precipitation: h.precipitation ? h.precipitation[idx] : 0.0,
+          cloud_cover: h.cloud_cover ? h.cloud_cover[idx] : null,
+          wind_speed_10m: h.wind_speed_10m ? h.wind_speed_10m[idx] : null,
+          wind_direction_10m: h.wind_direction_10m ? h.wind_direction_10m[idx] : null
+        };
+        data.isHistorical = false;
+        data.isHourlyForecast = true;
+        data.sessionHour = idx;
       }
-    } catch (e) {
-      if (signal && onAbort) signal.removeEventListener('abort', onAbort);
-    }
+      if (!Number.isFinite(data.current?.temperature_2m)) throw new DataRequestError('Метеоданные не опубликованы');
+      const ts = Date.now();
+      Health.recordData('meteo', ts);
+      writeCache(key, data, { provider: 'meteo', receivedAt: ts, lastSuccessAt: ts });
+      return data;
+    } catch { /* The last usable weather report remains cached. */ }
   } else {
-    let onAbort = null;
     try {
       const forecastUrl = `https://api.open-meteo.com/v1/forecast?latitude=${lat}&longitude=${lon}&current=temperature_2m,relative_humidity_2m,precipitation,precipitation_probability,cloud_cover,wind_speed_10m,wind_direction_10m,direct_normal_irradiance&timezone=auto`;
-      const ctrl = new AbortController();
-      const tId = setTimeout(() => ctrl.abort(), 2000);
-      if (signal) {
-        onAbort = () => ctrl.abort();
-        signal.addEventListener('abort', onAbort, { once: true });
-      }
-      const res = await fetch(forecastUrl, { signal: ctrl.signal });
-      clearTimeout(tId);
-      if (signal && onAbort) signal.removeEventListener('abort', onAbort);
-      if (signal?.aborted) return getOfflineSimulatedWeather(lat, lon, date);
-      if (res.ok) {
-        const data = await res.json();
-        data.isHistorical = false;
-        writeCache(key, data);
-        return data;
-      }
-    } catch (e) {
-      if (signal && onAbort) signal.removeEventListener('abort', onAbort);
-    }
+      const report = await DataGateway.network('meteo', forecastUrl, { signal, timeout: 2000, retries: 0, priority: true });
+      if (!Number.isFinite(report?.current?.temperature_2m)) throw new DataRequestError('Метеоданные не опубликованы');
+      const data = { ...report };
+      data.isHistorical = false;
+      if (!Number.isFinite(data.current?.temperature_2m)) throw new DataRequestError('Метеоданные не опубликованы');
+      const ts = Date.now();
+      Health.recordData('meteo', ts);
+      writeCache(key, data, { provider: 'meteo', receivedAt: ts, lastSuccessAt: ts });
+      return data;
+    } catch { /* The last usable weather report remains cached. */ }
   }
 
-  return getOfflineSimulatedWeather(lat, lon, date);
+  if (signal?.aborted) return getOfflineSimulatedWeather();
+  const saved = readCache(key) || await f1IdbStore.get(key);
+  return Number.isFinite(saved?.data?.current?.temperature_2m) ? { ...saved.data, fromCache: true } : getOfflineSimulatedWeather();
 }
 
 function computeTrackTemp(weather) {
@@ -2222,7 +2360,9 @@ async function loadCircuitWeatherUI(lat, lon, containerId, date = null, session 
   if (!box) return;
   const w = computeTrackTemp(weather);
 
-  const provBadge = w.prov === 'API' ? '<span class="prov-badge prov-api">OPEN-METEO API</span>' :
+  const provBadge = weather.isUnavailable ? '<span class="prov-badge prov-unavail">ДАННЫЕ НЕДОСТУПНЫ</span>' :
+                    weather.fromCache ? '<span class="prov-badge prov-calc">СОХРАНЁННЫЕ ДАННЫЕ</span>' :
+                    w.prov === 'API' ? '<span class="prov-badge prov-api">OPEN-METEO API</span>' :
                     w.prov === 'CALCULATED' ? '<span class="prov-badge prov-calc">МОДЕЛЬ ИНСОЛЯЦИИ (CALCULATED)</span>' :
                     '<span class="prov-badge prov-demo">СИМУЛЯЦИЯ</span>';
 
@@ -2346,72 +2486,41 @@ function renderDriverProgressionChart(driverId, canvasId, metric = 'points') {
   });
 }
 
-async function findOpenF1Session(season, race, sessionName = 'Race') {
-  const day = sessionName === 'Sprint' ? race?.Sprint?.date : race?.date;
-  if (Number(season) < OPENF1_FIRST_SEASON || !day) return null;
-  const cacheKey = `${Number(season)}:${sessionName}:${day}`;
-  if (_openF1SessionCache.has(cacheKey)) return _openF1SessionCache.get(cacheKey);
-  const p = (async () => {
-    const sessions = await openF1Get(`sessions?year=${Number(season)}&session_name=${encodeURIComponent(sessionName)}`);
-    if (!Array.isArray(sessions) || !sessions.length) return null;
-    const target = Date.parse(`${day}T00:00:00Z`);
-    const valid = sessions.filter(x => !x.is_cancelled);
-    return valid.find(x => x.date_start &&
-      Math.abs(Date.parse(`${String(x.date_start).slice(0, 10)}T00:00:00Z`) - target) <= 36 * 3600 * 1000) ||
-      valid.find(x => x.date_start &&
-      Math.abs(Date.parse(`${String(x.date_start).slice(0, 10)}T00:00:00Z`) - target) <= 3 * 86400 * 1000) ||
-      (valid.length === 1 && !valid[0].date_start ? valid[0] : null);
-  })().catch(err => {
-    _openF1SessionCache.delete(cacheKey);
-    throw err;
-  });
-  _openF1SessionCache.set(cacheKey, p);
-  return p;
-}
-
 async function loadOpenF1StintsBySessionKey(sessionKey) {
   if (!sessionKey) return null;
-  const sKey = String(sessionKey);
-  if (_openF1StintsBySession.has(sKey)) return _openF1StintsBySession.get(sKey);
-  const p = (async () => {
-    const rows = await openF1Get(`stints?session_key=${sessionKey}`);
-    if (!rows || !rows.length) return null;
-    const byNumber = {};
-    rows.forEach(st => { (byNumber[st.driver_number] = byNumber[st.driver_number] || []).push(st); });
-    Object.keys(byNumber).forEach(num => {
-      const merged = [];
-      byNumber[num].sort((a, b) => a.stint_number - b.stint_number).forEach(st => {
-        const prev = merged[merged.length - 1];
-        const prevLen = prev && prev.lap_end ? prev.lap_end - prev.lap_start + 1 : null;
-        if (prev && prev.compound === st.compound && prevLen !== null &&
-            Number(st.tyre_age_at_start) === Number(prev.tyre_age_at_start) + prevLen) {
-          prev.lap_end = st.lap_end;
-        } else {
-          merged.push({ ...st });
-        }
-      });
-      merged.forEach((st, i) => { st.stint_number = i + 1; });
-      byNumber[num] = merged;
+  const rows = await openF1Get(`stints?session_key=${sessionKey}`, null, { signal: window._modalAbortController?.signal });
+  if (!rows.length) return null;
+  const byNumber = {};
+  rows.forEach(st => { (byNumber[st.driver_number] = byNumber[st.driver_number] || []).push(st); });
+  Object.keys(byNumber).forEach(num => {
+    const merged = [];
+    byNumber[num].sort((a, b) => a.stint_number - b.stint_number).forEach(st => {
+      const prev = merged[merged.length - 1];
+      const prevLen = prev && prev.lap_end ? prev.lap_end - prev.lap_start + 1 : null;
+      if (prev && prev.compound === st.compound && prevLen !== null &&
+          Number(st.tyre_age_at_start) === Number(prev.tyre_age_at_start) + prevLen) {
+        prev.lap_end = st.lap_end;
+      } else {
+        merged.push({ ...st });
+      }
     });
-    return byNumber;
-  })().catch(err => {
-    _openF1StintsBySession.delete(sKey);
-    throw err;
+    merged.forEach((st, i) => { st.stint_number = i + 1; });
+    byNumber[num] = merged;
   });
-  _openF1StintsBySession.set(sKey, p);
-  return p;
+  return byNumber;
 }
 
 async function loadOpenF1Stints(season, race) {
-  const session = await findOpenF1Session(season, race);
+  const session = await findOpenF1Session(season, race, 'Race', { signal: window._modalAbortController?.signal });
   if (!session) return null;
   return loadOpenF1StintsBySessionKey(session.session_key);
 }
 
 async function loadOpenF1Weather(season, race) {
-  const session = await findOpenF1Session(season, race);
+  const signal = window._modalAbortController?.signal;
+  const session = await findOpenF1Session(season, race, 'Race', { signal });
   if (!session) return null;
-  const rows = await openF1Get(`weather?session_key=${session.session_key}`);
+  const rows = await openF1Get(`weather?session_key=${session.session_key}`, null, { signal, season });
   if (!rows.length) return null;
   const stat = key => {
     const v = rows.map(r => Number(r[key])).filter(Number.isFinite);
@@ -2465,6 +2574,36 @@ function parseLapTimeToSeconds(strOrNum) {
   return Number.isFinite(total) && total > 0 ? total : null;
 }
 
+function formatSecondsToLapTime(sec) {
+  const n = Number(sec);
+  if (!Number.isFinite(n) || n <= 0) return '—';
+  const mins = Math.floor(n / 60);
+  const rem = (n - mins * 60).toFixed(3).padStart(6, '0');
+  return mins > 0 ? `${mins}:${rem}` : `${rem}с`;
+}
+
+function calcMedianLapTime(values = []) {
+  const clean = (values || []).map(Number).filter(v => Number.isFinite(v) && v > 20 && v < 300).sort((a, b) => a - b);
+  if (!clean.length) return null;
+  const mid = Math.floor(clean.length / 2);
+  return clean.length % 2 !== 0 ? clean[mid] : (clean[mid - 1] + clean[mid]) / 2;
+}
+
+function hexToRgba(hex, alpha = 0.2) {
+  const s = String(hex || '').trim();
+  if (s.startsWith('rgba(')) {
+    return s.replace(/[\d.]+\)$/, `${alpha})`);
+  }
+  if (s.startsWith('rgb(')) {
+    return s.replace(/^rgb\(/, 'rgba(').replace(/\)$/, `, ${alpha})`);
+  }
+  const clean = s.replace('#', '');
+  const full = clean.length === 3 ? clean.split('').map(c => c + c).join('') : clean.padEnd(6, '8').slice(0, 6);
+  const num = parseInt(full, 16);
+  if (Number.isNaN(num)) return `rgba(136, 136, 136, ${alpha})`;
+  return `rgba(${(num >> 16) & 255}, ${(num >> 8) & 255}, ${num & 255}, ${alpha})`;
+}
+
 function buildRaceControlZones(raceControl = [], totalLaps = 60) {
   const zones = [];
   (raceControl || []).forEach(ev => {
@@ -2480,6 +2619,162 @@ function buildRaceControlZones(raceControl = [], totalLaps = 60) {
     });
   });
   return zones;
+}
+
+function computeTeammateStintDelta(results = [], adaptedStrategy = null, season = null, openF1Stints = null, lapsModel = null) {
+  const yr = Number(season) || Number(lapsModel?.season) || CURRENT_SEASON;
+  const series = lapsModel?.series || [];
+  const hasLapTimes = series.some(s => Array.isArray(s.lapDurations) && s.lapDurations.some(v => Number.isFinite(v) && v > 0));
+  if (!hasLapTimes) {
+    return { status: 'NO_DATA', season: yr, teams: [] };
+  }
+
+  const scLaps = new Set();
+  (lapsModel?.raceControlZones || []).forEach(z => {
+    for (let l = z.startLap; l <= z.endLap; l++) scLaps.add(l);
+  });
+
+  const seriesByDriverId = {};
+  const seriesByNumber = {};
+  series.forEach(s => {
+    if (s.driverId) seriesByDriverId[s.driverId] = s;
+    if (s.number) seriesByNumber[Number(s.number)] = s;
+  });
+
+  const byTeam = {};
+  (results || []).forEach(r => {
+    const tName = r.Constructor?.name || 'Команда';
+    const tId = r.Constructor?.constructorId || tName;
+    if (!byTeam[tId]) byTeam[tId] = { id: tId, name: tName, color: teamColor(tName), drivers: [] };
+    byTeam[tId].drivers.push(r);
+  });
+
+  const teamsOut = [];
+  Object.values(byTeam).forEach(team => {
+    if (team.drivers.length < 2) return;
+    const [dA, dB] = team.drivers;
+    const sA = seriesByDriverId[dA.Driver?.driverId] || seriesByNumber[Number(dA.number)];
+    const sB = seriesByDriverId[dB.Driver?.driverId] || seriesByNumber[Number(dB.number)];
+    if (!sA || !sB) return;
+
+    const rawStintsMap = (openF1Stints && typeof openF1Stints === 'object') ? openF1Stints : (lapsModel?.stintsMap && typeof lapsModel.stintsMap === 'object' ? lapsModel.stintsMap : null);
+    const resolveDriverStints = (drvRes, drvSeries) => {
+      const did = drvRes.Driver?.driverId;
+      if (adaptedStrategy?.[did]?.stints?.length) return adaptedStrategy[did].stints;
+      if (Array.isArray(drvSeries.stints) && drvSeries.stints.length) return drvSeries.stints;
+      const num = Number(drvRes.number || drvSeries.number);
+      const rawList = rawStintsMap ? (rawStintsMap[num] || rawStintsMap[String(num)] || rawStintsMap[did]) : null;
+      if (Array.isArray(rawList) && rawList.length) {
+        const maxLap = Math.max(1, (drvSeries.data?.length || 1) - 1);
+        return rawList.map((st, idx) => ({
+          stintNumber: Number(st.stintNumber || st.stint_number) || (idx + 1),
+          startLap: Number(st.startLap || st.lap_start) || 1,
+          endLap: Number(st.endLap || st.lap_end) || maxLap,
+          compound: (st.compound && st.compound !== 'UNKNOWN' ? String(st.compound).toUpperCase() : 'UNAVAILABLE')
+        }));
+      }
+      return [{ stintNumber: 1, startLap: 1, endLap: Math.max(1, (drvSeries.data?.length || 1) - 1), compound: 'UNAVAILABLE' }];
+    };
+    const stintsA = resolveDriverStints(dA, sA);
+    const stintsB = resolveDriverStints(dB, sB);
+    const maxStints = Math.max(stintsA.length, stintsB.length);
+    const stintComparisons = [];
+
+    const calcDriverStintMedian = (drvSeries, stint) => {
+      if (!stint || !drvSeries?.lapDurations) return null;
+      const pitSet = new Set(drvSeries.pitOutLaps || []);
+      (drvSeries.pitEvents || []).forEach(p => { pitSet.add(p.lap); pitSet.add(p.lap + 1); });
+      const clean = [];
+      for (let lap = stint.startLap; lap <= stint.endLap; lap++) {
+        if (lap === 1 && stint.endLap - stint.startLap >= 3) continue;
+        if (scLaps.has(lap) || pitSet.has(lap)) continue;
+        const dur = drvSeries.lapDurations[lap];
+        if (Number.isFinite(dur) && dur > 20) clean.push(dur);
+      }
+      return {
+        median: calcMedianLapTime(clean),
+        lapsCount: clean.length,
+        compound: stint.compound || 'UNAVAILABLE'
+      };
+    };
+
+    for (let idx = 0; idx < maxStints; idx++) {
+      const mA = calcDriverStintMedian(sA, stintsA[idx]);
+      const mB = calcDriverStintMedian(sB, stintsB[idx]);
+      if (!mA?.median && !mB?.median) continue;
+      const delta = (mA?.median && mB?.median) ? (mA.median - mB.median) : null;
+      stintComparisons.push({
+        stintNumber: idx + 1,
+        compoundA: mA?.compound || 'UNAVAILABLE',
+        compoundB: mB?.compound || 'UNAVAILABLE',
+        medianA: mA?.median || null,
+        medianB: mB?.median || null,
+        delta,
+        faster: delta !== null ? (delta < 0 ? sA.acronym || driverName(dA.Driver) : delta > 0 ? sB.acronym || driverName(dB.Driver) : 'Равно') : null
+      });
+    }
+
+    if (stintComparisons.length) {
+      teamsOut.push({
+        teamId: team.id,
+        teamName: team.name,
+        color: team.color,
+        driverA: { id: dA.Driver?.driverId, code: sA.acronym || dA.Driver?.code || dA.Driver?.familyName, name: driverName(dA.Driver) },
+        driverB: { id: dB.Driver?.driverId, code: sB.acronym || dB.Driver?.code || dB.Driver?.familyName, name: driverName(dB.Driver) },
+        stints: stintComparisons
+      });
+    }
+  });
+
+  if (!teamsOut.length) {
+    return { status: 'NO_DATA', season: yr, teams: [] };
+  }
+  return { status: 'OK', season: yr, teams: teamsOut };
+}
+
+function renderTeammateStintDeltaHtml(results = [], adaptedStrategy = null, season = null, openF1Stints = null, lapsModel = null) {
+  const deltaModel = computeTeammateStintDelta(results, adaptedStrategy, season, openF1Stints, lapsModel);
+  if (deltaModel.status !== 'OK' || !deltaModel.teams.length) {
+    return `
+      <div class="teammate-stint-section" id="teammateStintDelta" data-status="NO_DATA">
+        <div class="section-header-compact">
+          <h3 class="h4">${uiIcon('timer')} Сравнение темпа напарников по стинтам (Teammate Stint Delta)</h3>
+          <span class="prov-badge prov-unavail">НЕТ ДАННЫХ</span>
+        </div>
+        <div class="note-nodata">Нет данных по кругам <button type="button" class="info-tip" aria-label="Почему нет данных" aria-expanded="false"><span aria-hidden="true">i</span></button><span class="info-tip-body" hidden>Покруговые времена для расчёта медианного гоночного темпа напарников (без кругов SC/VSC и выезда из боксов) отсутствуют в протоколах данного этапа.</span></div>
+      </div>`;
+  }
+
+  return `
+    <div class="teammate-stint-section" id="teammateStintDelta" data-status="OK">
+      <div class="section-header-compact">
+        <h3 class="h4">${uiIcon('timer')} Сравнение темпа напарников по стинтам (Teammate Stint Delta)</h3>
+        <span class="subtle" style="font-size:12px">Медианный темп на комплекте шин · без кругов SC/VSC и пит-выездов</span>
+      </div>
+      <div class="teammate-stint-grid">
+        ${deltaModel.teams.map(t => `
+          <div class="tm-stint-card" style="--tm-color:${t.color}">
+            <div class="tm-stint-head">
+              <span>${esc(t.teamName)}</span>
+              <span class="subtle" style="font-size:12px">${esc(t.driverA.code)} vs ${esc(t.driverB.code)}</span>
+            </div>
+            ${t.stints.map(st => {
+              const tA = st.medianA ? formatSecondsToLapTime(st.medianA) : 'Нет данных';
+              const tB = st.medianB ? formatSecondsToLapTime(st.medianB) : 'Нет данных';
+              const dStr = st.delta !== null
+                ? `${st.faster}: &minus;${Math.abs(st.delta).toFixed(3)}с`
+                : 'Н/Д';
+              return `
+                <div class="tm-stint-row">
+                  <b>Stint ${st.stintNumber}</b>
+                  <span>${esc(t.driverA.code)}: <b>${tA}</b> · ${esc(t.driverB.code)}: <b>${tB}</b></span>
+                  <span class="tm-stint-delta-badge">${dStr}</span>
+                </div>`;
+            }).join('')}
+          </div>
+        `).join('')}
+      </div>
+    </div>`;
 }
 
 async function loadLapPositions(season, race, results = null, pitStops = null, raceControl = null, stints = null) {
@@ -2777,6 +3072,233 @@ async function loadLapPositions(season, race, results = null, pitStops = null, r
   return null;
 }
 
+function renderPositionsChart(containerId, model) {
+  const box = document.getElementById(containerId);
+  if (!box) return;
+  if (ChartLib.waiting()) return void ChartLib.then(() => {
+    if (box.isConnected) renderPositionsChart(containerId, model);
+  });
+  if (state.charts['positionsChart']) {
+    try { state.charts['positionsChart'].stop?.(); state.charts['positionsChart'].destroy(); } catch {}
+    delete state.charts['positionsChart'];
+  }
+  const oldCanvas = document.getElementById('positionsChart');
+  if (oldCanvas && window.Chart && typeof Chart.getChart === 'function') {
+    try { Chart.getChart(oldCanvas)?.destroy(); } catch {}
+  }
+
+  if (!model || !Array.isArray(model.series) || !model.series.length) {
+    box.innerHTML = '<div class="empty" data-status="NO_DATA"><span class="prov-badge prov-unavail">НЕТ ДАННЫХ</span><p style="margin:6px 0 0">Покруговые позиции публикуются OpenF1 (с 2023 г.) и в протоколах Jolpica (laps.json).</p></div>';
+    return;
+  }
+
+  const rcZones = Array.isArray(model.raceControlZones) ? model.raceControlZones : [];
+  const rcBadgesHtml = rcZones.length
+    ? rcZones.map(z => `<span class="lap-rc-pill ${z.type.toLowerCase()}" data-rc-band="${esc(z.type)}">${uiIcon('flag')} ${esc(z.label)}: кр. ${z.startLap}–${z.endLap}</span>`).join('')
+    : '<span class="subtle" style="font-size:12px">Периодов SC / VSC / Red Flag не зафиксировано</span>';
+
+  const seenTeams = {};
+  box.innerHTML = `
+    <div class="section-header-compact" style="margin-bottom:6px">
+      <h3 class="h4" style="margin:0">${uiIcon('chart')} Динамика позиций по кругам (Lap-by-Lap Position Chart)</h3>
+      <span class="subtle" style="font-size:12px">Источник: ${esc(model.source || 'OpenF1 / Jolpica')}</span>
+    </div>
+    <p class="subtle" style="font-size:12px;margin:0 0 8px">Позиция каждого пилота от старта (0) до финиша (1..${model.totalLaps || (Math.max(...model.series.map(s => s.data.length)) - 1)} кр.). Наведите или нажмите на пилота, чтобы подсветить его траекторию.</p>
+    <div class="lap-rc-bar" id="lapRcLegend" aria-label="Периоды дирекции гонки и пит-стопы">
+      ${rcBadgesHtml}
+      <span class="lap-rc-pill" title="Метки пит-стопов на графике">${uiIcon('tyre')} Пит-стопы (S / M / H / I / W)</span>
+    </div>
+    <div class="chart-box tall"><canvas id="positionsChart" role="img" aria-label="Позиции пилотов по кругам"></canvas></div>
+    <div class="pos-legend" id="positionsLegend" role="group" aria-label="Выбор пилота на графике кругов">
+      ${model.series.map((s, i) => `<button type="button" class="pos-chip" data-idx="${i}" data-driver="${esc(s.driverId || s.acronym || s.name)}" style="--chip:${s.colour}">${esc(s.acronym || s.name)}</button>`).join('')}
+    </div>`;
+
+  const maxDataLen = Math.max(...model.series.map(s => (s.data || []).length));
+  const labels = Array.from({ length: maxDataLen }, (_, i) => i);
+
+  let activeDriverIdx = null;
+  let pinnedDriverIdx = null;
+
+  const datasets = model.series.map((s, idx) => {
+    const second = seenTeams[s.team] = (seenTeams[s.team] || 0) + 1;
+    const pitLapSet = new Set((s.pitEvents || []).map(p => Number(p.lap)));
+    return {
+      label: s.acronym || s.name,
+      fullName: s.name || s.acronym,
+      driverId: s.driverId || s.acronym,
+      baseColor: s.colour || '#e10600',
+      dimColor: hexToRgba(s.colour || '#e10600', 0.2),
+      data: s.data,
+      lapTimes: s.lapTimes || [],
+      gaps: s.gaps || [],
+      pitEvents: s.pitEvents || [],
+      borderColor: s.colour || '#e10600',
+      backgroundColor: s.colour || '#e10600',
+      borderDash: second > 1 ? [5, 4] : [],
+      borderWidth: 2.2,
+      pointRadius: ctx => pitLapSet.has(ctx.dataIndex) ? 5 : 0,
+      pointHoverRadius: 6,
+      tension: 0.22,
+      spanGaps: true
+    };
+  });
+
+  const rcAndPitOverlayPlugin = {
+    id: 'rcAndPitOverlay',
+    beforeDatasetsDraw(chart) {
+      if (!rcZones.length) return;
+      const { ctx, chartArea, scales: { x } } = chart;
+      if (!chartArea || !x) return;
+      ctx.save();
+      rcZones.forEach(z => {
+        const x1 = x.getPixelForValue(Math.max(0, z.startLap - 0.4));
+        const x2 = x.getPixelForValue(z.endLap + 0.4);
+        const left = Math.max(chartArea.left, Math.min(x1, x2));
+        const right = Math.min(chartArea.right, Math.max(x1, x2, left + 6));
+        ctx.fillStyle = z.type === 'RED'
+          ? 'rgba(255, 69, 58, 0.20)'
+          : z.type === 'VSC'
+            ? 'rgba(255, 159, 10, 0.16)'
+            : 'rgba(255, 214, 10, 0.16)';
+        ctx.fillRect(left, chartArea.top, right - left, chartArea.bottom - chartArea.top);
+        ctx.fillStyle = z.type === 'RED' ? '#ff453a' : z.type === 'VSC' ? '#ff9f0a' : '#ffd60a';
+        ctx.font = '700 9px "Oxanium", sans-serif';
+        ctx.fillText(z.type, left + 3, chartArea.top + 11);
+      });
+      ctx.restore();
+    },
+    afterDatasetsDraw(chart) {
+      const { ctx, scales: { x, y } } = chart;
+      if (!x || !y) return;
+      const compoundColors = {
+        SOFT: '#e10600', S: '#e10600',
+        MEDIUM: '#ffd000', M: '#ffd000',
+        HARD: '#f0f0f0', H: '#f0f0f0',
+        INTERMEDIATE: '#27c281', I: '#27c281',
+        WET: '#1b66e0', W: '#1b66e0'
+      };
+      ctx.save();
+      chart.data.datasets.forEach((ds, dsIdx) => {
+        if (!Array.isArray(ds.pitEvents) || !ds.pitEvents.length) return;
+        const isDimmed = activeDriverIdx !== null && activeDriverIdx !== dsIdx;
+        ctx.globalAlpha = isDimmed ? 0.2 : 1.0;
+        ds.pitEvents.forEach(pe => {
+          const lap = Number(pe.lap);
+          const pos = ds.data?.[lap];
+          if (!Number.isFinite(lap) || !Number.isFinite(pos)) return;
+          const px = x.getPixelForValue(lap);
+          const py = y.getPixelForValue(pos);
+          if (!Number.isFinite(px) || !Number.isFinite(py)) return;
+          const compKey = String(pe.compound || 'M').toUpperCase();
+          const cCol = compoundColors[compKey] || '#ffd000';
+          const shortL = compKey[0] || 'P';
+          ctx.beginPath();
+          ctx.arc(px, py, 5.5, 0, Math.PI * 2);
+          ctx.fillStyle = '#0b0d10';
+          ctx.fill();
+          ctx.lineWidth = 2;
+          ctx.strokeStyle = cCol;
+          ctx.stroke();
+          ctx.fillStyle = '#ffffff';
+          ctx.font = '800 7px "Inter", sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.fillText(shortL, px, py + 0.5);
+        });
+      });
+      ctx.restore();
+    }
+  };
+
+  const canvasEl = document.getElementById('positionsChart');
+  const chart = new Chart(canvasEl, {
+    type: 'line',
+    data: { labels, datasets },
+    plugins: [rcAndPitOverlayPlugin],
+    options: {
+      responsive: true,
+      maintainAspectRatio: false,
+      animation: chartAnimation(),
+      interaction: { mode: 'nearest', intersect: false },
+      plugins: {
+        legend: { display: false },
+        tooltip: {
+          callbacks: {
+            title: items => {
+              const lap = Number(items[0]?.label || 0);
+              return lap === 0 ? 'Старт (решётка)' : `Круг ${lap}`;
+            },
+            label: item => {
+              const ds = item.dataset;
+              const lap = item.dataIndex;
+              const pos = item.raw;
+              const gap = ds.gaps?.[lap] || (pos === 1 ? 'Лидер' : '—');
+              const lTime = ds.lapTimes?.[lap] || '—';
+              const pit = (ds.pitEvents || []).find(p => Number(p.lap) === lap);
+              const pitNote = pit ? ` · Пит-стоп (${pit.compound || 'Pit'}${pit.duration ? ', ' + pit.duration + 'с' : ''})` : '';
+              return ` ${ds.label} (${ds.fullName}): P${pos} · Отрыв: ${gap} · Круг: ${lTime}${pitNote}`;
+            }
+          }
+        }
+      },
+      scales: {
+        y: {
+          reverse: true,
+          min: 1,
+          max: Math.max(20, model.series.length),
+          ticks: { stepSize: 1, callback: v => `P${v}` },
+          grid: { color: 'rgba(128,128,128,0.12)' }
+        },
+        x: {
+          title: { display: true, text: 'Круг' },
+          ticks: { maxTicksLimit: 15 },
+          grid: { display: false }
+        }
+      }
+    }
+  });
+  state.charts['positionsChart'] = chart;
+
+  const applyHighlight = (idx) => {
+    activeDriverIdx = idx;
+    chart.data.datasets.forEach((ds, i) => {
+      if (idx === null) {
+        ds.borderWidth = 2.2;
+        ds.borderColor = ds.baseColor;
+        ds.backgroundColor = ds.baseColor;
+      } else if (idx === i) {
+        ds.borderWidth = 4;
+        ds.borderColor = ds.baseColor;
+        ds.backgroundColor = ds.baseColor;
+      } else {
+        ds.borderWidth = 1.5;
+        ds.borderColor = ds.dimColor;
+        ds.backgroundColor = ds.dimColor;
+      }
+    });
+    box.querySelectorAll('#positionsLegend .pos-chip').forEach((c, i) => {
+      c.classList.toggle('active', idx === i);
+      c.classList.toggle('dimmed', idx !== null && idx !== i);
+      c.setAttribute('aria-pressed', idx === i ? 'true' : 'false');
+    });
+    chart.update('none');
+  };
+
+  box.querySelectorAll('#positionsLegend .pos-chip').forEach(chip => {
+    const idx = Number(chip.dataset.idx);
+    chip.addEventListener('mouseenter', () => {
+      if (pinnedDriverIdx === null) applyHighlight(idx);
+    });
+    chip.addEventListener('mouseleave', () => {
+      if (pinnedDriverIdx === null) applyHighlight(null);
+    });
+    chip.addEventListener('click', () => {
+      pinnedDriverIdx = pinnedDriverIdx === idx ? null : idx;
+      applyHighlight(pinnedDriverIdx);
+    });
+  });
+}
+
 async function loadFastestLapTelemetry(season, race, results) {
   const fl = findOfficialFastestLap(results || []);
   const lapNumber = Number(fl?.FastestLap?.lap);
@@ -3044,21 +3566,30 @@ async function renderComparison() {
   const ctx = state.pageData.compare;
   const out = $('#compareResult');
   if (!ctx || !out) return;
-  destroyChartsIn(out);
   const a = $('#compareA').value;
   const b = $('#compareB').value;
   if (!a || !b || a === b) {
+    destroyChartsIn(out);
+    delete out.dataset.comparePair;
+    state._compareGen = (state._compareGen || 0) + 1;
     out.innerHTML = '<div class="empty">Выберите двух разных пилотов.</div>';
     return;
   }
   const gen = state._compareGen = (state._compareGen || 0) + 1;
-  out.innerHTML = '<div class="loading">Сравниваем этап за этапом…</div>';
+  const samePair = out.dataset.comparePair === [ctx.season, a, b].join('/');
+  if (!samePair) {
+    destroyChartsIn(out);
+    delete out.dataset.comparePair;
+    out.innerHTML = '<div class="loading">Сравниваем этап за этапом…</div>';
+  }
   const rounds = new Map();
   const active = () => gen === state._compareGen && state.tab === 'compare' && ctx === state.pageData.compare &&
     a === $('#compareA').value && b === $('#compareB').value;
   let ready = false;
   const paint = () => {
-    if (ready && active()) paintComparison(ctx, a, b, rounds.get(a), rounds.get(b));
+    const ra = rounds.get(a), rb = rounds.get(b);
+    if (samePair && !ra?.size && !rb?.size) return;
+    if (ready && active()) FeatureScreens.mountBattle(out, ctx, a, b, ra, rb, active);
   };
   const load = async id => {
     const initial = await loadDriverSeasonRounds(ctx.season, id, _currentTabAbortController?.signal, {
@@ -3069,94 +3600,6 @@ async function renderComparison() {
   await Promise.all([load(a), load(b)]);
   ready = true;
   paint();
-}
-
-function paintComparison(ctx, a, b, ra, rb) {
-  const out = $('#compareResult');
-  const sa = ctx.b.drivers.find(d => d.Driver.driverId === a);
-  const sb = ctx.b.drivers.find(d => d.Driver.driverId === b);
-  const ma = driverSeasonMetrics(ra);
-  const mb = driverSeasonMetrics(rb);
-  const colA = teamColor(sa?.Constructors?.[0]?.name || '');
-  let colB = teamColor(sb?.Constructors?.[0]?.name || '');
-  if (colA === colB) colB = '#c4cfdb';
-  PageMotif.compare(sa, sb, colA, colB);
-
-  const duel = { qA: 0, qB: 0, rA: 0, rB: 0, shared: 0 };
-  ra.forEach((x, round) => {
-    const y = rb.get(round);
-    if (!y) return;
-    duel.shared++;
-    if (x.qual && y.qual) Number(x.qual.position) < Number(y.qual.position) ? duel.qA++ : duel.qB++;
-    if (x.race && y.race) Number(x.race.position) < Number(y.race.position) ? duel.rA++ : duel.rB++;
-  });
-
-  const fmt = (v, d = 0) => v === null || v === undefined ? '—' : Number(v).toFixed(d);
-  const rows = [
-    ['Очки в чемпионате', Number(sa?.points) || 0, Number(sb?.points) || 0, 'high', 0],
-    ['Место в чемпионате', Number(sa?.position) || null, Number(sb?.position) || null, 'low', 0],
-    ['Победы', ma.wins, mb.wins, 'high', 0],
-    ['Подиумы', ma.podiums, mb.podiums, 'high', 0],
-    ['Поулы', ma.poles, mb.poles, 'high', 0],
-    ['Лучшие круги', ma.fastest, mb.fastest, 'high', 0],
-    ['Финиши в очках', ma.top10, mb.top10, 'high', 0],
-    ['Средний финиш', ma.avgFinish, mb.avgFinish, 'low', 1],
-    ['Средняя позиция старта', ma.avgGrid, mb.avgGrid, 'low', 1],
-    ['Сходы', ma.dnfs, mb.dnfs, 'low', 0],
-    ['Стартов', ma.starts, mb.starts, 'none', 0]
-  ];
-  const rowHtml = ([label, va, vb, better, dec]) => {
-    const both = va !== null && vb !== null && Number.isFinite(va) && Number.isFinite(vb);
-    const total = both ? (better === 'low' ? (1 / Math.max(va, 0.1)) + (1 / Math.max(vb, 0.1)) : va + vb) : 0;
-    const share = both && total > 0 ? (better === 'low' ? (1 / Math.max(va, 0.1)) / total : va / total) : 0.5;
-    const winA = both && better !== 'none' && (better === 'high' ? va > vb : va < vb);
-    const winB = both && better !== 'none' && (better === 'high' ? vb > va : vb < va);
-    return `<div class="cmp-row">
-      <b class="cmp-val ${winA ? 'win' : ''}">${fmt(va, dec)}</b>
-      <div class="cmp-mid">
-        <span class="cmp-label">${label}</span>
-        <div class="cmp-bar"><i style="width:${(share * 100).toFixed(1)}%;background:${colA}"></i><i style="background:${colB}"></i></div>
-      </div>
-      <b class="cmp-val right ${winB ? 'win' : ''}">${fmt(vb, dec)}</b>
-    </div>`;
-  };
-
-  destroyChartsIn(out);
-  out.innerHTML = `
-    <div class="cmp-head">
-      <div class="cmp-driver" style="--team:${colA}"><span class="eyebrow">${esc(sa?.Constructors?.[0]?.name || '')}</span><h2>${esc(driverName(sa?.Driver))}</h2></div>
-      <div class="cmp-vs">VS</div>
-      <div class="cmp-driver right" style="--team:${colB}"><span class="eyebrow">${esc(sb?.Constructors?.[0]?.name || '')}</span><h2>${esc(driverName(sb?.Driver))}</h2></div>
-    </div>
-    ${duel.shared ? `<div class="stat-grid cmp-duels">
-      <div class="stat"><b>${duel.qA} — ${duel.qB}</b><span>выше в квалификации</span></div>
-      <div class="stat"><b>${duel.rA} — ${duel.rB}</b><span>выше на финише</span></div>
-      <div class="stat"><b>${duel.shared}</b><span>${ruPlural(duel.shared, ['общий этап', 'общих этапа', 'общих этапов'])}</span></div>
-    </div>` : ''}
-    <div class="card cmp-table">${rows.map(rowHtml).join('')}</div>
-    <div class="card" style="margin-top:16px">
-      <h2>Набор очков по ходу сезона</h2>
-      <div class="chart-box"><canvas id="compareChart" role="img" aria-label="Накопленные очки по этапам"></canvas></div>
-      <p class="subtle chart-note">Только гонки, без спринтов <button type="button" class="info-tip" aria-label="Как считается график" aria-expanded="false"><span aria-hidden="true">i</span></button><span class="info-tip-body" hidden>Очки за гонки (без спринтов) по данным Jolpica. Итог в таблице выше — официальные очки чемпионата.</span></p>
-    </div>`;
-
-  const allRounds = [...new Set([...ra.keys(), ...rb.keys()])].map(Number).sort((x, y) => x - y);
-  const cumulative = rounds => {
-    let sum = 0;
-    return allRounds.map(r => { sum += Number(rounds.get(String(r))?.race?.points) || 0; return sum; });
-  };
-  if (!window.Chart) return;
-  state.charts.compareChart = new Chart($('#compareChart'), {
-    type: 'line',
-    data: {
-      labels: allRounds.map(r => `R${r}`),
-      datasets: [
-        { label: driverName(sa?.Driver), data: cumulative(ra), borderColor: colA, backgroundColor: colA, borderWidth: 3, pointRadius: 2, tension: 0.25 },
-        { label: driverName(sb?.Driver), data: cumulative(rb), borderColor: colB, backgroundColor: colB, borderWidth: 3, pointRadius: 2, tension: 0.25, borderDash: [6, 4] }
-      ]
-    },
-    options: { responsive: true, maintainAspectRatio: false, interaction: { mode: 'index', intersect: false }, scales: { y: { beginAtZero: true } } }
-  });
 }
 
 function renderChampionsArchive() {
@@ -3203,6 +3646,63 @@ function renderChampionsArchive() {
     loadHistory();
     $('#historyTable')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
   }));
+}
+
+function buildSeasonIcs(races) {
+  const sessions = [
+    ['FirstPractice', '1-я тренировка', 60],
+    ['SecondPractice', '2-я тренировка', 60],
+    ['ThirdPractice', '3-я тренировка', 60],
+    ['SprintQualifying', 'Спринт-квалификация', 45],
+    ['SprintShootout', 'Спринт-квалификация', 45],
+    ['Sprint', 'Спринт', 60],
+    ['Qualifying', 'Квалификация', 60]
+  ];
+  const stamp = d => d.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
+  const escIcs = v => String(v || '').replace(/[\\,;]/g, m => '\\' + m).replace(/\n/g, '\\n');
+  const events = [];
+  const add = (race, key, title, start, minutes) => {
+    if (!Number.isFinite(start.getTime())) return;
+    const end = new Date(start.getTime() + minutes * 60000);
+    events.push([
+      'BEGIN:VEVENT',
+      `UID:f1-${race.season}-${race.round}-${key}@f1-timeline`,
+      `DTSTAMP:${stamp(new Date())}`,
+      `DTSTART:${stamp(start)}`,
+      `DTEND:${stamp(end)}`,
+      `SUMMARY:${escIcs(`F1 · ${race.raceName} · ${title}`)}`,
+      `LOCATION:${escIcs(`${race.Circuit?.circuitName || ''}, ${race.Circuit?.Location?.locality || ''}, ${race.Circuit?.Location?.country || ''}`)}`,
+      'END:VEVENT'
+    ].join('\r\n'));
+  };
+  races.forEach(race => {
+    sessions.forEach(([key, title, minutes]) => {
+      const s = race[key];
+      if (s?.date && s?.time) add(race, key, title, new Date(`${s.date}T${s.time}`), minutes);
+    });
+    if (race.date && race.time) add(race, 'Race', 'Гонка', new Date(`${race.date}T${race.time}`), 120);
+  });
+  return ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//F1 Timeline//RU', 'CALSCALE:GREGORIAN', 'X-WR-CALNAME:Формула-1', ...events, 'END:VCALENDAR'].join('\r\n');
+}
+
+async function exportCalendarIcs() {
+  const season = Number($('#calendarSeason')?.value) || CURRENT_SEASON;
+  try {
+    const res = await request(`${season}.json`);
+    const races = readRaces(res.data);
+    if (!races.length) throw new Error('empty');
+    const blob = new Blob([buildSeasonIcs(races)], { type: 'text/calendar;charset=utf-8' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = `f1-${season}.ics`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+    toast(`Календарь ${season} сохранён: откройте файл, чтобы добавить сессии`);
+  } catch {
+    toast('Не удалось собрать календарь сезона');
+  }
 }
 
 function driverPhotoFallback(img) {

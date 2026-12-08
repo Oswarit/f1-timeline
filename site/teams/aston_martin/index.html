@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob: https://media.formula1.com https://upload.wikimedia.org https://thumb.wikimedia.org; connect-src 'self' https://api.jolpi.ca https://api.openf1.org https://api.open-meteo.com https://archive-api.open-meteo.com https://en.wikipedia.org; manifest-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; font-src 'self' data:; img-src 'self' data: blob: https://media.formula1.com https://upload.wikimedia.org https://thumb.wikimedia.org; connect-src 'self' https://raw.githubusercontent.com/Oswarit/f1-timeline/news-data/ https://api.jolpi.ca https://api.openf1.org https://api.open-meteo.com https://archive-api.open-meteo.com https://en.wikipedia.org; manifest-src 'self'; worker-src 'self'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'">
 <meta name="referrer" content="strict-origin-when-cross-origin">
 <meta name="theme-color" content="#08090b">
 <meta name="apple-mobile-web-app-capable" content="yes">
@@ -40,10 +40,10 @@
 <link rel="preload" href="/f1-timeline/assets/exo2-2.74c8522938.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="/f1-timeline/assets/exo2-1.f6117b252d.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="/f1-timeline/data/core.a530e58b83.js" as="script">
-<link rel="preload" href="/f1-timeline/assets/app.474331110f.js" as="script">
-<link rel="stylesheet" href="/f1-timeline/assets/app.bb9ec4200b.css">
+<link rel="preload" href="/f1-timeline/assets/app.b7e480b573.js" as="script">
+<link rel="stylesheet" href="/f1-timeline/assets/app.d743e623b5.css">
 <script type="application/ld+json">{"@context":"https://schema.org","@type":"WebSite","name":"F1 Timeline","url":"https://oswarit.github.io/f1-timeline/","inLanguage":"ru","description":"Формула‑1: отрыв лидера, обратный отсчёт до ближайшей сессии, прогноз погоды и расписание.","dateModified":"2026-11-04","isBasedOn":["https://api.jolpi.ca/ergast/f1","https://openf1.org","https://open-meteo.com","https://www.wikipedia.org"]}</script>
-<script>window.__F1_SITE={"root":"/f1-timeline/","tab":"teams","seasons":{"2016":"data/seasons/2016.75bcdc85f0.json","2017":"data/seasons/2017.d8b18b1062.json","2018":"data/seasons/2018.6501bb63f8.json","2019":"data/seasons/2019.a914ff17f8.json","2020":"data/seasons/2020.f028e95978.json","2021":"data/seasons/2021.bd35e0aecc.json","2022":"data/seasons/2022.f23f728793.json","2023":"data/seasons/2023.ab657078e2.json","2024":"data/seasons/2024.8383abedbc.json","2025":"data/seasons/2025.d2800b6f14.json"},"pages":{"driver":["antonelli","max_verstappen","hamilton","russell","leclerc","norris","piastri","hadjar","lawson","gasly","arvid_lindblad","colapinto","bearman","bortoleto","hulkenberg","ocon","alonso","sainz","albon","tsunoda","ryo_hirakawa","stroll","bottas","perez"],"team":["mercedes","ferrari","red_bull","mclaren","rb","alpine","haas","audi","williams","aston_martin","cadillac"]},"chart":"assets/chart.548863aac1.js","version":"f54f210e98","champions":{"2026":{"dir":"champions/2026/","photos":[{"file":"1","author":"Liauzh","licence":"CC BY-SA 4.0","source":"https://commons.wikimedia.org/wiki/File:2026_Bahrain_GP_-_Mercedes_-_Kimi_Antonelli_-_Race.jpg"},{"file":"2","author":"Steffen Prößdorf","licence":"CC BY-SA 4.0","source":"https://commons.wikimedia.org/wiki/File:2026-08-23_Motorsport,_Formel_1,_Gro%C3%9Fer_Preis_der_Niederlande_2026_STP_3011.jpg"},{"file":"3","author":"Steffen Prößdorf","licence":"CC BY-SA 4.0","source":"https://commons.wikimedia.org/wiki/File:2026-08-23_Motorsport,_Formel_1,_Gro%C3%9Fer_Preis_der_Niederlande_2026_STP_3019.jpg"},{"file":"4","author":"Steffen Prößdorf","licence":"CC BY-SA 4.0","source":"https://commons.wikimedia.org/wiki/File:2026-08-23_Motorsport,_Formel_1,_Gro%C3%9Fer_Preis_der_Niederlande_2026_STP_2931.jpg"}]}},"headshots":{"ts":1795635359159,"map":{"ALB":"https://media.formula1.com/d_driver_fallback_image.png/content/dam/fom-website/drivers/A/ALEALB01_Alexander_Albon/alealb01.png.transform/1col/image.png","ALO":"https://media.formula1.com/d_driver_fallback_image.png/content/dam/fom-website/drivers/F/FERALO01_Fernando_Alonso/feralo01.png.transform/1col/image.png","ANT":"https://media.formula1.com/d_driver_fallback_image.png/content/dam/fom-website/drivers/K/ANDANT01_Kimi_Antonelli/andant01.png.transform/1col/image.png","BEA":"https://media.formula1.com/d_driver_fallback_image.png/content/dam/fom-website/drivers/O/OLIBEA01_Oliver_Bearman/olibea01.png.transform/1col/image.png","BOR":"https://media.formula1.com/d_driver_fallback_image.png/content/dam/fom-website/drivers/G/GABBOR01_Gabriel_Bortoleto/gabbor01.png.transform/1col/image.png","BOT":"https://media.formula1.com/d_driver_fallback_image.png/content/dam/fom-website/drivers/V/VALBOT01_Valtteri_Bottas/valbot01.png.transform/1col/image.png","COL":"https://media.formula1.com/d_driver_fallback_image.png/content/dam/fom-website/drivers/F/FRACOL01_Franco_Colapinto/fracol01.png.transform/1col/image.png","GAS":"https://media.formula1.com/d_driver_fallback_image.png/content/dam/fom-website/drivers/P/PIEGAS01_Pierre_Gasly/piegas01.png.transform/1col/image.png","HAD":"https://media.formula1.com/d_driver_fallback_image.png/content/dam/fom-website/drivers/I/ISAHAD01_Isack_Hadjar/isahad01.png.transform/1col/image.png","HAM":"https://media.formula1.com/d_driver_fallback_image.png/content/dam/fom-website/drivers/L/LEWHAM01_Lewis_Hamilton/lewham01.png.transform/1col/image.png","HUL":"https://media.formula1.com/d_driver_fallback_image.png/content/dam/fom-website/drivers/N/NICHUL01_Nico_Hulkenberg/nichul01.png.transform/1col/image.png","LAW":"https://media.formula1.com/d_driver_fallback_image.png/content/dam/fom-website/drivers/L/LIALAW01_Liam_Lawson/lialaw01.png.transform/1col/image.png","LEC":"https://media.formula1.com/d_driver_fallback_image.png/content/dam/fom-website/drivers/C/CHALEC01_Charles_Leclerc/chalec01.png.transform/1col/image.png","LIN":"https://media.formula1.com/d_driver_fallback_image.png/content/dam/fom-website/drivers/A/ARVLIN01_Arvid_Lindblad/arvlin01.png.transform/1col/image.png","NOR":"https://media.formula1.com/d_driver_fallback_image.png/content/dam/fom-website/drivers/L/LANNOR01_Lando_Norris/lannor01.png.transform/1col/image.png","OCO":"https://media.formula1.com/d_driver_fallback_image.png/content/dam/fom-website/drivers/E/ESTOCO01_Esteban_Ocon/estoco01.png.transform/1col/image.png","PER":"https://media.formula1.com/d_driver_fallback_image.png/content/dam/fom-website/drivers/S/SERPER01_Sergio_Perez/serper01.png.transform/1col/image.png","PIA":"https://media.formula1.com/d_driver_fallback_image.png/content/dam/fom-website/drivers/O/OSCPIA01_Oscar_Piastri/oscpia01.png.transform/1col/image.png","RUS":"https://media.formula1.com/d_driver_fallback_image.png/content/dam/fom-website/drivers/G/GEORUS01_George_Russell/georus01.png.transform/1col/image.png","SAI":"https://media.formula1.com/d_driver_fallback_image.png/content/dam/fom-website/drivers/C/CARSAI01_Carlos_Sainz/carsai01.png.transform/1col/image.png","STR":"https://media.formula1.com/d_driver_fallback_image.png/content/dam/fom-website/drivers/L/LANSTR01_Lance_Stroll/lanstr01.png.transform/1col/image.png","TSU":"https://media.formula1.com/d_driver_fallback_image.png/content/dam/fom-website/drivers/Y/YUKTSU01_Yuki_Tsunoda/yuktsu01.png.transform/1col/image.png","VER":"https://media.formula1.com/d_driver_fallback_image.png/content/dam/fom-website/drivers/M/MAXVER01_Max_Verstappen/maxver01.png.transform/1col/image.png"}},"cars":{"2026":{"dir":"cars/2026/","cars":{"alpine":{"author":"Eustace Bagge","licence":"CC BY 4.0","source":"https://commons.wikimedia.org/wiki/File:Pierre_Gasly_2026_Italian_Grand_Prix_qualifying_-_1.jpg"},"aston_martin":{"author":"Shelby Lee","licence":"CC BY-SA 4.0","source":"https://commons.wikimedia.org/wiki/File:P1024308_DxO_(55596073206).jpg"},"audi":{"author":"Eustace Bagge","licence":"CC BY 4.0","source":"https://commons.wikimedia.org/wiki/File:Nico_Hulkenberg_2026_Italian_Grand_Prix_qualifying.jpg"},"cadillac":{"author":"Steffen Prößdorf","licence":"CC BY-SA 4.0","source":"https://commons.wikimedia.org/wiki/File:2026-08-23_Motorsport,_Formel_1,_Gro%C3%9Fer_Preis_der_Niederlande_2026_STP_2949.jpg"},"ferrari":{"author":"Lukas Raich","licence":"CC BY-SA 4.0","source":"https://commons.wikimedia.org/wiki/File:FIA_F1_Austria_2026_Nr._38_Beganovic_(2).jpg"},"haas":{"author":"Eustace Bagge","licence":"CC BY 4.0","source":"https://commons.wikimedia.org/wiki/File:Esteban_Ocon_2026_Italian_Grand_Prix_qualifying.jpg"},"mclaren":{"author":"Liauzh","licence":"CC BY-SA 4.0","source":"https://commons.wikimedia.org/wiki/File:2026_Bahrain_GP_-_McLaren_-_Oscar_Piastri_-_Race.jpg"},"mercedes":{"author":"Steffen Prößdorf","licence":"CC BY-SA 4.0","source":"https://commons.wikimedia.org/wiki/File:2026-08-21_Motorsport,_Formel_1,_Gro%C3%9Fer_Preis_der_Niederlande_2026_STP_2184.jpg"},"rb":{"author":"Liauzh","licence":"CC BY-SA 4.0","source":"https://commons.wikimedia.org/wiki/File:2026_Singapore_GP_-_Racing_Bulls_-_Arvid_Lindblad_-_Sprint_Race.jpg"},"red_bull":{"author":"Liauzh","licence":"CC BY-SA 4.0","source":"https://commons.wikimedia.org/wiki/File:2026_Singapore_GP_-_Red_Bull_-_Max_Verstappen_-_Sprint_Race.jpg"},"williams":{"author":"Steffen Prößdorf","licence":"CC BY-SA 4.0","source":"https://commons.wikimedia.org/wiki/File:2026-08-23_Motorsport,_Formel_1,_Gro%C3%9Fer_Preis_der_Niederlande_2026_STP_2956.jpg"}}}},"lazy":"assets/more.c4c0e942ba.js","deep":"team/aston_martin/2026"};</script>
+<script>window.__F1_SITE={"root":"/f1-timeline/","tab":"teams","seasons":{"2016":"data/seasons/2016.75bcdc85f0.json","2017":"data/seasons/2017.d8b18b1062.json","2018":"data/seasons/2018.6501bb63f8.json","2019":"data/seasons/2019.a914ff17f8.json","2020":"data/seasons/2020.f028e95978.json","2021":"data/seasons/2021.bd35e0aecc.json","2022":"data/seasons/2022.f23f728793.json","2023":"data/seasons/2023.ab657078e2.json","2024":"data/seasons/2024.8383abedbc.json","2025":"data/seasons/2025.d2800b6f14.json"},"pages":{"driver":["antonelli","max_verstappen","hamilton","russell","leclerc","norris","piastri","hadjar","lawson","gasly","arvid_lindblad","colapinto","bearman","bortoleto","hulkenberg","ocon","alonso","sainz","albon","tsunoda","ryo_hirakawa","stroll","bottas","perez"],"team":["mercedes","ferrari","red_bull","mclaren","rb","alpine","haas","audi","williams","aston_martin","cadillac"]},"chart":"assets/chart.548863aac1.js","version":"38f5d7937f","champions":{"2026":{"dir":"champions/2026/","photos":[{"file":"1","author":"Liauzh","licence":"CC BY-SA 4.0","source":"https://commons.wikimedia.org/wiki/File:2026_Bahrain_GP_-_Mercedes_-_Kimi_Antonelli_-_Race.jpg"},{"file":"2","author":"Steffen Prößdorf","licence":"CC BY-SA 4.0","source":"https://commons.wikimedia.org/wiki/File:2026-08-23_Motorsport,_Formel_1,_Gro%C3%9Fer_Preis_der_Niederlande_2026_STP_3011.jpg"},{"file":"3","author":"Steffen Prößdorf","licence":"CC BY-SA 4.0","source":"https://commons.wikimedia.org/wiki/File:2026-08-23_Motorsport,_Formel_1,_Gro%C3%9Fer_Preis_der_Niederlande_2026_STP_3019.jpg"},{"file":"4","author":"Steffen Prößdorf","licence":"CC BY-SA 4.0","source":"https://commons.wikimedia.org/wiki/File:2026-08-23_Motorsport,_Formel_1,_Gro%C3%9Fer_Preis_der_Niederlande_2026_STP_2931.jpg"}]}},"headshots":{"ts":1795635359159,"map":{"ALB":"https://media.formula1.com/d_driver_fallback_image.png/content/dam/fom-website/drivers/A/ALEALB01_Alexander_Albon/alealb01.png.transform/1col/image.png","ALO":"https://media.formula1.com/d_driver_fallback_image.png/content/dam/fom-website/drivers/F/FERALO01_Fernando_Alonso/feralo01.png.transform/1col/image.png","ANT":"https://media.formula1.com/d_driver_fallback_image.png/content/dam/fom-website/drivers/K/ANDANT01_Kimi_Antonelli/andant01.png.transform/1col/image.png","BEA":"https://media.formula1.com/d_driver_fallback_image.png/content/dam/fom-website/drivers/O/OLIBEA01_Oliver_Bearman/olibea01.png.transform/1col/image.png","BOR":"https://media.formula1.com/d_driver_fallback_image.png/content/dam/fom-website/drivers/G/GABBOR01_Gabriel_Bortoleto/gabbor01.png.transform/1col/image.png","BOT":"https://media.formula1.com/d_driver_fallback_image.png/content/dam/fom-website/drivers/V/VALBOT01_Valtteri_Bottas/valbot01.png.transform/1col/image.png","COL":"https://media.formula1.com/d_driver_fallback_image.png/content/dam/fom-website/drivers/F/FRACOL01_Franco_Colapinto/fracol01.png.transform/1col/image.png","GAS":"https://media.formula1.com/d_driver_fallback_image.png/content/dam/fom-website/drivers/P/PIEGAS01_Pierre_Gasly/piegas01.png.transform/1col/image.png","HAD":"https://media.formula1.com/d_driver_fallback_image.png/content/dam/fom-website/drivers/I/ISAHAD01_Isack_Hadjar/isahad01.png.transform/1col/image.png","HAM":"https://media.formula1.com/d_driver_fallback_image.png/content/dam/fom-website/drivers/L/LEWHAM01_Lewis_Hamilton/lewham01.png.transform/1col/image.png","HUL":"https://media.formula1.com/d_driver_fallback_image.png/content/dam/fom-website/drivers/N/NICHUL01_Nico_Hulkenberg/nichul01.png.transform/1col/image.png","LAW":"https://media.formula1.com/d_driver_fallback_image.png/content/dam/fom-website/drivers/L/LIALAW01_Liam_Lawson/lialaw01.png.transform/1col/image.png","LEC":"https://media.formula1.com/d_driver_fallback_image.png/content/dam/fom-website/drivers/C/CHALEC01_Charles_Leclerc/chalec01.png.transform/1col/image.png","LIN":"https://media.formula1.com/d_driver_fallback_image.png/content/dam/fom-website/drivers/A/ARVLIN01_Arvid_Lindblad/arvlin01.png.transform/1col/image.png","NOR":"https://media.formula1.com/d_driver_fallback_image.png/content/dam/fom-website/drivers/L/LANNOR01_Lando_Norris/lannor01.png.transform/1col/image.png","OCO":"https://media.formula1.com/d_driver_fallback_image.png/content/dam/fom-website/drivers/E/ESTOCO01_Esteban_Ocon/estoco01.png.transform/1col/image.png","PER":"https://media.formula1.com/d_driver_fallback_image.png/content/dam/fom-website/drivers/S/SERPER01_Sergio_Perez/serper01.png.transform/1col/image.png","PIA":"https://media.formula1.com/d_driver_fallback_image.png/content/dam/fom-website/drivers/O/OSCPIA01_Oscar_Piastri/oscpia01.png.transform/1col/image.png","RUS":"https://media.formula1.com/d_driver_fallback_image.png/content/dam/fom-website/drivers/G/GEORUS01_George_Russell/georus01.png.transform/1col/image.png","SAI":"https://media.formula1.com/d_driver_fallback_image.png/content/dam/fom-website/drivers/C/CARSAI01_Carlos_Sainz/carsai01.png.transform/1col/image.png","STR":"https://media.formula1.com/d_driver_fallback_image.png/content/dam/fom-website/drivers/L/LANSTR01_Lance_Stroll/lanstr01.png.transform/1col/image.png","TSU":"https://media.formula1.com/d_driver_fallback_image.png/content/dam/fom-website/drivers/Y/YUKTSU01_Yuki_Tsunoda/yuktsu01.png.transform/1col/image.png","VER":"https://media.formula1.com/d_driver_fallback_image.png/content/dam/fom-website/drivers/M/MAXVER01_Max_Verstappen/maxver01.png.transform/1col/image.png"}},"cars":{"2026":{"dir":"cars/2026/","cars":{"alpine":{"author":"Eustace Bagge","licence":"CC BY 4.0","source":"https://commons.wikimedia.org/wiki/File:Pierre_Gasly_2026_Italian_Grand_Prix_qualifying_-_1.jpg"},"aston_martin":{"author":"Shelby Lee","licence":"CC BY-SA 4.0","source":"https://commons.wikimedia.org/wiki/File:P1024308_DxO_(55596073206).jpg"},"audi":{"author":"Eustace Bagge","licence":"CC BY 4.0","source":"https://commons.wikimedia.org/wiki/File:Nico_Hulkenberg_2026_Italian_Grand_Prix_qualifying.jpg"},"cadillac":{"author":"Steffen Prößdorf","licence":"CC BY-SA 4.0","source":"https://commons.wikimedia.org/wiki/File:2026-08-23_Motorsport,_Formel_1,_Gro%C3%9Fer_Preis_der_Niederlande_2026_STP_2949.jpg"},"ferrari":{"author":"Lukas Raich","licence":"CC BY-SA 4.0","source":"https://commons.wikimedia.org/wiki/File:FIA_F1_Austria_2026_Nr._38_Beganovic_(2).jpg"},"haas":{"author":"Eustace Bagge","licence":"CC BY 4.0","source":"https://commons.wikimedia.org/wiki/File:Esteban_Ocon_2026_Italian_Grand_Prix_qualifying.jpg"},"mclaren":{"author":"Liauzh","licence":"CC BY-SA 4.0","source":"https://commons.wikimedia.org/wiki/File:2026_Bahrain_GP_-_McLaren_-_Oscar_Piastri_-_Race.jpg"},"mercedes":{"author":"Steffen Prößdorf","licence":"CC BY-SA 4.0","source":"https://commons.wikimedia.org/wiki/File:2026-08-21_Motorsport,_Formel_1,_Gro%C3%9Fer_Preis_der_Niederlande_2026_STP_2184.jpg"},"rb":{"author":"Liauzh","licence":"CC BY-SA 4.0","source":"https://commons.wikimedia.org/wiki/File:2026_Singapore_GP_-_Racing_Bulls_-_Arvid_Lindblad_-_Sprint_Race.jpg"},"red_bull":{"author":"Liauzh","licence":"CC BY-SA 4.0","source":"https://commons.wikimedia.org/wiki/File:2026_Singapore_GP_-_Red_Bull_-_Max_Verstappen_-_Sprint_Race.jpg"},"williams":{"author":"Steffen Prößdorf","licence":"CC BY-SA 4.0","source":"https://commons.wikimedia.org/wiki/File:2026-08-23_Motorsport,_Formel_1,_Gro%C3%9Fer_Preis_der_Niederlande_2026_STP_2956.jpg"}}}},"lazy":"assets/more.f0b649d328.js","features":{"analytics":{"script":"assets/analytics.4206dc3195.js","css":"assets/analytics.7bd9c411ab.css"},"on-this-day":{"script":"assets/on-this-day.409285bfe8.js","css":"assets/analytics.7bd9c411ab.css"},"product":{"script":"assets/product.c32a3ae1c3.js","css":"assets/product.12097730d3.css"}},"deep":"team/aston_martin/2026"};</script>
 
 </head>
 <body>
@@ -59,7 +59,7 @@
     </div>
     <div class="header-actions">
       <span id="liveBadge" class="live-badge" hidden><i></i>LIVE</span>
-      <span id="status" class="status" role="button" tabindex="0" title="Состояние источников данных" aria-haspopup="true"><span class="telemetry-dot"></span><span id="statusText">Загрузка</span><span id="healthDots" class="health-dots" aria-hidden="true"><i data-svc="jolpica"></i><i data-svc="openf1"></i><i data-svc="meteo"></i></span></span>
+      <span id="status" class="status" role="button" tabindex="0" title="Состояние источников данных" aria-haspopup="true"><span class="telemetry-dot"></span><span id="statusText">Источники</span><span id="healthDots" class="health-dots" aria-hidden="true"><i data-svc="jolpica"></i><i data-svc="openf1"></i><i data-svc="meteo"></i></span></span>
       <button class="icon-btn" id="notifyBtn" title="Включить уведомления о сессиях и итогах гонок" aria-label="Уведомления" aria-pressed="false">
         <svg viewBox="0 0 24 24"><path d="M12 22a2.5 2.5 0 0 0 2.45-2h-4.9A2.5 2.5 0 0 0 12 22zm7-6V11a7 7 0 0 0-5.5-6.84V3a1.5 1.5 0 0 0-3 0v1.16A7 7 0 0 0 5 11v5l-2 2v1h18v-1l-2-2z"/></svg>
       </button>
@@ -81,15 +81,11 @@
   <nav aria-label="Основная навигация">
     <div class="nav-inner" id="nav">
       <div class="nav-indicator"></div>
-      <a href="/f1-timeline/" data-tab="home"><svg class="nav-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11.5 12 4l9 7.5"/><path d="M5.5 10v9.5h13V10"/><path d="M10 19.5v-5h4v5"/></svg><span class="nav-key">[1]</span> Обзор</a>
-      <a href="/f1-timeline/standings/" data-tab="standings"><svg class="nav-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4h10v5a5 5 0 0 1-10 0z"/><path d="M7 6H4.5A2.5 2.5 0 0 0 7 9.5"/><path d="M17 6h2.5A2.5 2.5 0 0 1 17 9.5"/><path d="M12 14v4"/><path d="M8.5 20h7"/></svg><span class="nav-key">[2]</span> Турнир</a>
-      <a href="/f1-timeline/calendar/" data-tab="calendar"><svg class="nav-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15" rx="2.5"/><path d="M3.5 10h17"/><path d="M8 3v4M16 3v4"/></svg><span class="nav-key">[3]</span> Календарь</a>
-      <a href="/f1-timeline/circuits/" data-tab="circuits"><svg class="nav-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 21V4"/><path d="M5 5h11l-2 4 2 4H5"/></svg><span class="nav-key">[4]</span> Трассы</a>
-      <a href="/f1-timeline/drivers/" data-tab="drivers"><svg class="nav-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8.5" r="3.5"/><path d="M5 20c.8-4 3.5-6 7-6s6.2 2 7 6"/></svg><span class="nav-key">[5]</span> Пилоты</a>
-      <a href="/f1-timeline/teams/" data-tab="teams" class="active" aria-current="page"><svg class="nav-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4 6v6c0 4.5 3.2 7.8 8 9 4.8-1.2 8-4.5 8-9V6z"/></svg><span class="nav-key">[6]</span> Команды</a>
-      <a href="/f1-timeline/compare/" data-tab="compare"><svg class="nav-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4 3 8l4 4"/><path d="M3 8h13"/><path d="m17 20 4-4-4-4"/><path d="M21 16H8"/></svg><span class="nav-key">[7]</span> Сравнение</a>
-      <a href="/f1-timeline/my/" data-tab="my"><svg class="nav-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z"/></svg><span class="nav-key">[8]</span> Моё</a>
-      <a href="/f1-timeline/history/" data-tab="history"><svg class="nav-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3 2"/></svg><span class="nav-key">[9]</span> История</a>
+      <a href="/f1-timeline/" data-tab="home" aria-keyshortcuts="1" title="Клавиша 1" class="active"><svg class="nav-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11.5 12 4l9 7.5"/><path d="M5.5 10v9.5h13V10"/><path d="M10 19.5v-5h4v5"/></svg>Обзор</a>
+      <a href="/f1-timeline/standings/" data-tab="standings" aria-keyshortcuts="2" title="Клавиша 2"><svg class="nav-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4h10v5a5 5 0 0 1-10 0z"/><path d="M7 6H4.5A2.5 2.5 0 0 0 7 9.5"/><path d="M17 6h2.5A2.5 2.5 0 0 1 17 9.5"/><path d="M12 14v4"/><path d="M8.5 20h7"/></svg>Турнир</a>
+      <a href="/f1-timeline/calendar/" data-tab="calendar" aria-keyshortcuts="3" title="Клавиша 3"><svg class="nav-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15" rx="2.5"/><path d="M3.5 10h17"/><path d="M8 3v4M16 3v4"/></svg>Календарь</a>
+      <a href="/f1-timeline/drivers/" data-tab="drivers" aria-keyshortcuts="5" title="Клавиша 5"><svg class="nav-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8.5" r="3.5"/><path d="M5 20c.8-4 3.5-6 7-6s6.2 2 7 6"/></svg>Пилоты</a>
+      <button type="button" id="desktopMore" aria-haspopup="dialog" aria-controls="moreSheet" aria-expanded="false">Ещё</button>
     </div>
   </nav>
 </header>
@@ -112,8 +108,9 @@
       <div class="scene accent-card" id="homeScene">
         <div class="scene-info">
           <div class="eyebrow">Следующий Гран-при</div>
-          <h2 id="nextName">Гран-при Катара</h2>
-          <p id="nextMeta" class="subtle">Lusail International Circuit · 2026-11-29</p>
+          <h2 id="nextName">Проверяем расписание…</h2>
+          <p id="nextEdition" class="standing-asof"></p>
+          <p id="nextMeta" class="subtle"></p>
           <div class="subtle countdown-label" id="countdownLabel" hidden>До старта сессии</div>
           <div class="countdown-box" id="countdownBox" role="timer" aria-labelledby="countdownLabel" hidden>
             <div class="cd-unit"><span class="cd-val" id="cdDays">00</span><span class="cd-lbl">ДНЕЙ</span></div>
@@ -150,15 +147,15 @@
           <div class="eyebrow">Чемпионат мира Формулы‑1</div>
           <h1 id="heroTitle" hidden><span class="sr-only">Формула‑1: </span>Сезон 2026</h1>
         </div>
-        <div class="hero-gap" id="heroGap" aria-hidden="true" data-shown="119"><b data-val="119">+119</b><span>очк. отрыв лидера<small>Antonelli над Verstappen</small></span></div>
-        <div class="hero-meta" id="heroMeta"><p id="heroCopy">Позади <b>19</b> из 23 этапов, в розыгрыше ещё до 100 очков · Кубок конструкторов: <b>Mercedes</b></p></div>
+        <div class="hero-gap" id="heroGap"></div>
+        <div class="hero-meta" id="heroMeta"><p id="heroEdition" class="standing-asof"></p><p id="heroCopy">Загрузка итогов сезона…</p></div>
         <div class="hero-actions">
           <button class="btn" data-go="standings">Турнирная таблица</button>
           <button class="btn secondary" data-go="calendar">Календарь</button>
           <button class="btn secondary" data-go="compare">Сравнить пилотов</button>
         </div>
       </div>
-      <div class="card hero-fight-card"><div class="hero-fight" id="heroFight"></div></div>
+      <div class="card hero-fight-card"><div class="hero-fight" id="heroFight"></div><p id="fightEdition" class="standing-asof"></p></div>
     </div>
 
     <section id="liveCard" class="card live-card" hidden aria-live="polite"></section>
@@ -167,6 +164,7 @@
       <div class="card col-12 fav-card" id="favCard"></div>
       <div class="card col-12" id="previousGP">
         <h2>Предыдущий Гран-при</h2>
+        <p id="lastRaceEdition" class="standing-asof"></p>
         <div id="lastRace" class="empty">Определение результатов…</div>
         <div class="race-changes-card" id="raceChangesCard" hidden><div id="raceChanges"></div></div>
       </div>
@@ -182,6 +180,20 @@
         <div id="homeTeams" class="table-wrap"><div class="loading">Загрузка команд…</div></div>
       </div>
     </div>
+    <section class="feature-brief" aria-label="Прогнозы, история и новости">
+      <div class="feature-links">
+        <a href="/f1-timeline/my/" class="card-link" data-feature-link="my" data-prediction-link>Прогнозы на Гран-при</a>
+        <a href="/f1-timeline/strategy/" class="card-link" data-feature-link="strategy">Strategy Lab</a>
+      </div>
+      <section aria-labelledby="dailyTitle">
+        <div class="feature-title"><h2 id="dailyTitle">В этот день</h2><a href="/f1-timeline/history/" class="card-link" data-feature-link="history">История Формулы-1</a></div>
+        <div id="homeOnThisDay"></div>
+      </section>
+      <section id="homeNewsBlock" aria-labelledby="briefNewsTitle" hidden>
+        <div class="feature-title"><h2 id="briefNewsTitle">Новости Формулы-1</h2><a href="/f1-timeline/news/" class="card-link" data-feature-link="news">Вся лента</a></div>
+        <div id="homeNews"></div>
+      </section>
+    </section>
   </section>
 
   <!-- 2. STANDINGS -->
@@ -220,6 +232,7 @@
   <!-- 3. CALENDAR -->
   <section id="calendar" class="panel">
     <header class="page-head has-motif"><div><h2 class="page-title">Календарь</h2></div></header>
+    <p id="calendarEdition" class="standing-asof"></p>
     <div class="toolbar">
       <select id="calendarSeason" class="select" aria-label="Выбрать сезон календаря"></select>
       <button class="btn secondary" id="calendarIcs" title="Скачать расписание всех сессий в формате .ics для Google / Apple / Outlook календаря"><svg viewBox="0 0 24 24" width="16" height="16" style="display:inline-block;vertical-align:-2px;margin-right:6px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15" rx="2.5"/><path d="M3.5 10h17"/><path d="M8 3v4M16 3v4"/></svg>В мой календарь (.ics)</button>
@@ -304,6 +317,10 @@
     <div class="grid">
       <div class="card col-12 accent-card" id="myFavCard"></div>
     </div>
+    <section class="card feature-section" id="predictionPanel" aria-labelledby="predictionTitle" tabindex="-1">
+      <h2 id="predictionTitle">Мои прогнозы</h2>
+      <div id="predictionsHost" class="feature-host"></div>
+    </section>
     <div class="my-stats" id="myStats"></div>
     <div class="card" style="margin-bottom:var(--gap)">
       <h2>Отметьте просмотренные гонки <select id="mySeason" class="select" aria-label="Сезон"></select></h2>
@@ -319,6 +336,10 @@
       <select id="historySeason" class="select" aria-label="Исторический сезон"></select>
 
     </div>
+    <section class="card feature-section" aria-labelledby="archiveDailyTitle">
+      <div class="feature-title"><h2 id="archiveDailyTitle">В этот день</h2><a href="/f1-timeline/strategy/" class="card-link" data-feature-link="strategy">Strategy Lab</a></div>
+      <div id="historyOnThisDay" class="feature-host"></div>
+    </section>
     <div class="champ-plaque" id="historyHall"><div class="hall-bg" aria-hidden="true"></div><div class="plaque-body"><div class="eyebrow">Чемпион мира 2026 · решено математически</div>
       <div class="hall-name small"><span>Andrea Kimi</span><b>Antonelli</b></div>
       <div class="hall-team">Mercedes · 380 очков · 9 побед</div><small class="hall-credit"></small></div></div>
@@ -339,6 +360,16 @@
         <div id="historyTeams" class="table-wrap"><div class="empty">Выберите сезон.</div></div>
       </div>
     </div>
+  </section>
+
+  <section id="news" class="panel">
+    <header class="page-head has-motif"><div><h2 class="page-title">Новости Формулы-1</h2></div></header>
+    <div id="newsHost" class="feature-host"></div>
+  </section>
+
+  <section id="strategy" class="panel">
+    <header class="page-head has-motif"><div><h2 class="page-title">Strategy Lab</h2><p>Шины, пит-стопы и темп прошедших гонок</p></div></header>
+    <div id="strategyHost" class="feature-host"></div>
   </section>
 </main>
 
@@ -408,22 +439,24 @@
   </div>
 </div>
 <nav id="bottomNav" class="bottom-nav" aria-label="Навигация">
-  <a href="/f1-timeline/" data-tab="home"><svg class="bn-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11.5 12 4l9 7.5"/><path d="M5.5 10v9.5h13V10"/><path d="M10 19.5v-5h4v5"/></svg>Обзор</a>
-  <a href="/f1-timeline/standings/" data-tab="standings"><svg class="bn-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4h10v5a5 5 0 0 1-10 0z"/><path d="M7 6H4.5a2.5 2.5 0 0 0 2.5 3.5"/><path d="M17 6h2.5A2.5 2.5 0 0 1 17 9.5"/><path d="M12 14v4"/><path d="M8.5 20h7"/></svg>Турнир</a>
-  <a href="/f1-timeline/calendar/" data-tab="calendar"><svg class="bn-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15" rx="2.5"/><path d="M3.5 10h17"/><path d="M8 3v4M16 3v4"/></svg>Календарь</a>
-  <a href="/f1-timeline/drivers/" data-tab="drivers"><svg class="bn-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8.5" r="3.5"/><path d="M5 20c.8-4 3.5-6 7-6s6.2 2 7 6"/></svg>Пилоты</a>
+  <a href="/f1-timeline/" data-tab="home" aria-keyshortcuts="1" title="Клавиша 1" class="active"><svg class="bn-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M3 11.5 12 4l9 7.5"/><path d="M5.5 10v9.5h13V10"/><path d="M10 19.5v-5h4v5"/></svg>Обзор</a>
+  <a href="/f1-timeline/standings/" data-tab="standings" aria-keyshortcuts="2" title="Клавиша 2"><svg class="bn-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4h10v5a5 5 0 0 1-10 0z"/><path d="M7 6H4.5a2.5 2.5 0 0 0 2.5 3.5"/><path d="M17 6h2.5A2.5 2.5 0 0 1 17 9.5"/><path d="M12 14v4"/><path d="M8.5 20h7"/></svg>Турнир</a>
+  <a href="/f1-timeline/calendar/" data-tab="calendar" aria-keyshortcuts="3" title="Клавиша 3"><svg class="bn-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="3.5" y="5" width="17" height="15" rx="2.5"/><path d="M3.5 10h17"/><path d="M8 3v4M16 3v4"/></svg>Календарь</a>
+  <a href="/f1-timeline/drivers/" data-tab="drivers" aria-keyshortcuts="5" title="Клавиша 5"><svg class="bn-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="8.5" r="3.5"/><path d="M5 20c.8-4 3.5-6 7-6s6.2 2 7 6"/></svg>Пилоты</a>
   <button id="bottomMore"><svg class="bn-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg>Ещё</button>
 </nav>
 <div id="moreSheet" class="more-sheet" role="dialog" aria-modal="true" aria-label="Другие разделы" aria-hidden="true">
   <div class="more-sheet-box">
-    <a href="/f1-timeline/circuits/" data-tab="circuits"><svg class="bn-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 21V4"/><path d="M5 5h11l-2 4 2 4H5"/></svg><span>Трассы</span></a>
-    <a href="/f1-timeline/teams/" data-tab="teams"><svg class="bn-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4 6v6c0 4.5 3.2 7.8 8 9 4.8-1.2 8-4.5 8-9V6z"/></svg><span>Команды</span></a>
-    <a href="/f1-timeline/compare/" data-tab="compare"><svg class="bn-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4 3 8l4 4"/><path d="M3 8h13"/><path d="m17 20 4-4-4-4"/><path d="M21 16H8"/></svg><span>Сравнение пилотов</span></a>
-    <a href="/f1-timeline/my/" data-tab="my"><svg class="bn-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z"/></svg><span>Моё: избранное и гонки</span></a>
-    <a href="/f1-timeline/history/" data-tab="history"><svg class="bn-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3 2"/></svg><span>История с 1950</span></a>
+    <a href="/f1-timeline/circuits/" data-tab="circuits" aria-keyshortcuts="4" title="Клавиша 4"><svg class="bn-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M5 21V4"/><path d="M5 5h11l-2 4 2 4H5"/></svg><span>Трассы</span></a>
+    <a href="/f1-timeline/teams/" data-tab="teams" class="active" aria-current="page" aria-keyshortcuts="6" title="Клавиша 6"><svg class="bn-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3 4 6v6c0 4.5 3.2 7.8 8 9 4.8-1.2 8-4.5 8-9V6z"/></svg><span>Команды</span></a>
+    <a href="/f1-timeline/compare/" data-tab="compare" aria-keyshortcuts="7" title="Клавиша 7"><svg class="bn-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M7 4 3 8l4 4"/><path d="M3 8h13"/><path d="m17 20 4-4-4-4"/><path d="M21 16H8"/></svg><span>Сравнение пилотов</span></a>
+    <a href="/f1-timeline/my/" data-tab="my" aria-keyshortcuts="8" title="Клавиша 8"><svg class="bn-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="m12 3 2.7 5.6 6.1.9-4.4 4.3 1 6.1L12 17l-5.4 2.9 1-6.1L3.2 9.5l6.1-.9z"/></svg><span>Моё: избранное и гонки</span></a>
+    <a href="/f1-timeline/history/" data-tab="history" aria-keyshortcuts="9" title="Клавиша 9"><svg class="bn-ico" viewBox="0 0 24 24" aria-hidden="true"><circle cx="12" cy="12" r="8.5"/><path d="M12 7v5l3 2"/></svg><span>История с 1950</span></a>
+    <a href="/f1-timeline/news/" data-tab="news"><svg class="bn-ico" viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="5" width="16" height="14" rx="2"/><path d="M8 9h8m-8 3h8m-8 3h5"/></svg><span>Новости</span></a>
+    <a href="/f1-timeline/strategy/" data-tab="strategy"><svg class="bn-ico" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 19V5m0 14h16m-12-5 4-4 3 2 4-6"/></svg><span>Strategy Lab</span></a>
   </div>
 </div>
 <script src="/f1-timeline/data/core.a530e58b83.js"></script>
-<script src="/f1-timeline/assets/app.474331110f.js"></script>
+<script src="/f1-timeline/assets/app.b7e480b573.js"></script>
 </body>
 </html>

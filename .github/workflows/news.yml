@@ -1,0 +1,44 @@
+name: Новости F1
+
+on:
+  schedule:
+    - cron: '23 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: f1-news-data
+  cancel-in-progress: false
+
+jobs:
+  update:
+    if: github.repository == 'Oswarit/f1-timeline' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - name: Refresh the news snapshot
+        shell: bash
+        run: |
+          set -euo pipefail
+          news_tree="$RUNNER_TEMP/f1-news"
+          if git ls-remote --exit-code origin refs/heads/news-data > /dev/null; then
+            git fetch --no-tags origin refs/heads/news-data
+            git worktree add --detach "$news_tree" FETCH_HEAD
+          else
+            lookup_status=$?
+            test "$lookup_status" -eq 2
+            git worktree add --orphan -b news-data "$news_tree"
+          fi
+          if [[ ! -f "$news_tree/news.json" ]]; then
+            cp site/data/news.json "$news_tree/news.json"
+          fi
+          python3 scripts/update_news.py --output "$news_tree/news.json"
+          git -C "$news_tree" add news.json
+          if git -C "$news_tree" diff --cached --quiet; then exit 0; fi
+          git -C "$news_tree" -c user.name='github-actions[bot]' \
+            -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit -m 'Обновить ленту новостей F1'
+          git -C "$news_tree" push origin HEAD:refs/heads/news-data
