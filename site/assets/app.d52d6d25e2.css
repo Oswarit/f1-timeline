@@ -4900,6 +4900,7 @@ a.lp-chip:focus-visible { outline: 2px solid var(--red2); outline-offset: 2px; }
 .spoiler-setting { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; align-self: flex-start; font-size: var(--fs-14); cursor: pointer; }
 .spoiler-setting input { accent-color: var(--red); }
 .mask-home #home :is(.home-outcome, #seasonCard, .hero-fight-card, #favCard, #liveCard, #lastPodium, .last-race-actions, #raceChangesCard),
+.mask-home #lastRaceEdition { display: none; }
 html:not(.mask-home) .spoiler-gate { display: none !important; }
 .standing-asof, .control-label { color: var(--muted); font-size: var(--fs-13); }
 .standing-asof { margin: 0 0 8px; }

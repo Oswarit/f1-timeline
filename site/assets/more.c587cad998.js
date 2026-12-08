@@ -1329,9 +1329,9 @@ async function loadRaceDetails(round, targetSeason, winSeq, initialRace) {
 
     const fetchJobs = [];
     if (!hasKnownResults && !isFutureSeason) {
-      if (!rRes) {
-        fetchJobs.push(request(`${targetSeason}/${round}/results.json`, { priority: true }).then(v => { rRes = v; }).catch(() => {}));
-      }
+      fetchJobs.push(request(`${targetSeason}/${round}/results.json`, {
+        priority: true, signal: window._modalAbortController?.signal
+      }).then(v => { rRes = v; }).catch(() => {}));
       if (!qRes) {
         fetchJobs.push(request(`${targetSeason}/${round}/qualifying.json?limit=100`, { priority: true }).then(v => { qRes = v; }).catch(() => {}));
       }
@@ -1412,6 +1412,11 @@ async function loadRaceDetails(round, targetSeason, winSeq, initialRace) {
         Circuit: { circuitName: 'Трасса уточняется', Location: { locality: '', country: '' } }
       };
     }
+
+    const signal = window._modalAbortController?.signal;
+    const reserve = !hasKnownResults && !isFutureSeason
+      ? await loadOpenF1Classification(targetSeason, race, { signal, priority: true }) : null;
+    if (WinSeq.n !== winSeq || signal?.aborted) return;
 
     const rMoment = scheduleMoment(race);
     const future = !hasKnownResults && Boolean(
@@ -1511,6 +1516,26 @@ async function loadRaceDetails(round, targetSeason, winSeq, initialRace) {
         </table>
       </div>
     ` : '';
+
+    if (reserve) {
+      const cell = value => esc(typeof value === 'number' && Number.isFinite(value) ? fmtNum(value) : '—');
+      const rows = reserve.results.map(row => `<tr>
+        <td>${esc(row.position ?? '—')}</td><td><b>${esc(driverName(row.Driver))}</b></td>
+        <td>${esc(row.Constructor.name || '—')}</td><td class="num">${cell(row.laps)}</td>
+        <td class="num">${cell(row.points)}</td><td>${esc(row.status)}</td>
+      </tr>`).join('');
+      openModal(
+        `<h2>${esc(ruGP(race.raceName))}</h2><p class="subtle">${esc(race.Circuit?.circuitName)} · ${esc(fmtSchedule(race))}</p>`,
+        `<h3>Результаты гонки</h3><p id="raceClassificationEdition" class="standing-asof"></p>
+        ${racePodiumHtml(reserve.results)}
+        <div class="table-wrap"><table aria-label="Результаты гонки OpenF1"><thead><tr>
+          <th>#</th><th>Пилот</th><th>Конструктор</th><th>Круги</th><th>Очки</th><th>Статус</th>
+        </tr></thead><tbody>${rows}</tbody></table></div>
+        ${qualTableHtml}${Watch.button(targetSeason, race.round)}`
+      );
+      showDataEdition($('#raceClassificationEdition'), dataEdition(reserve), 'OpenF1');
+      return;
+    }
 
     const weatherLoc = race.Circuit?.Location || {};
     const weatherHtml = `
