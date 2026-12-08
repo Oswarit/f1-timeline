@@ -495,7 +495,7 @@ function uiIcon(name) {
 }
 
 function racePodiumHtml(results) {
-  const top = (results || []).filter(r => ['1', '2', '3'].includes(String(r.position))).sort((a, b) => Number(a.position) - Number(b.position));
+  const top = (results || []).filter(r => ['1', '2', '3'].includes(String(r.position)) && !r.excludedFromPodium).sort((a, b) => Number(a.position) - Number(b.position));
   if (top.length < 3) return '';
   const order = [top[1], top[0], top[2]];  // P2, P1, P3 as on a real podium
   return `<div class="podium" role="group" aria-label="Подиум гонки">${order.map(r => {
@@ -1796,6 +1796,48 @@ async function findOpenF1Session(season, race, sessionName = 'Race', options = {
   return matchOpenF1Session(rows, season, race, sessionName, options.start);
 }
 
+async function loadOpenF1Classification(season, race, options = {}) {
+  const start = race && scheduleMoment(race);
+  if (!Number.isFinite(start) || start >= Date.now() ||
+      race.is_cancelled || race.isCancelled || !isRaceCompleted({ ...race, season })) return null;
+  try {
+    const session = await findOpenF1Session(season, race, 'Race', options);
+    const end = Date.parse(session?.date_end);
+    if (!Number.isFinite(end) || end > Date.now()) return null;
+
+    const key = session.session_key;
+    const result = await openF1GetResult(`session_result?session_key=${key}`, { ...options, season });
+    const rows = result.data;
+    const numbers = new Set(rows.map(row => row.driver_number));
+    if (rows.length < 3 || numbers.size !== rows.length || rows.some(row => row.session_key !== key)) return null;
+    const roster = await openF1Get(`drivers?session_key=${key}`, null, { ...options, season });
+    const drivers = new Map(roster.filter(row => row.session_key === key).map(row => [row.driver_number, row]));
+    if (rows.some(row => !drivers.has(row.driver_number))) return null;
+
+    const results = rows.map(row => {
+      const driver = drivers.get(row.driver_number);
+      let status = '—';
+      if (row.dsq) status = 'DSQ';
+      else if (row.dns) status = 'DNS';
+      else if (row.dnf) status = 'DNF';
+      else if (row.dsq === false && row.dns === false && row.dnf === false && row.position != null) status = 'Финиш';
+      const position = Number.isInteger(row.position) && row.position > 0 ? String(row.position) : null;
+      return {
+        position, status, excludedFromPodium: status !== 'Финиш',
+        Driver: { givenName: driver.first_name, familyName: driver.last_name || driver.full_name || String(row.driver_number), code: driver.name_acronym },
+        Constructor: { name: driver.team_name },
+        laps: row.number_of_laps, points: row.points
+      };
+    });
+    results.sort((a, b) => Number(a.position ?? Infinity) - Number(b.position ?? Infinity));
+    if (!['1', '2', '3'].every(position => results.some(row => row.position === position && !row.excludedFromPodium))) return null;
+    return { ...result, results };
+  } catch (error) {
+    if (error.name === 'AbortError') throw error;
+    return null;
+  }
+}
+
 
 function readRaces(data) { return data?.MRData?.RaceTable?.Races || []; }
 function readDrivers(data) { return data?.MRData?.StandingsTable?.StandingsLists?.[0]?.DriverStandings || []; }
@@ -2310,15 +2352,20 @@ function renderLastRace(races) {
   (async () => {
     try {
       const path = `${rSeason}/${r.round}/results.json`;
-      const paint = res => {
-        if (!box.isConnected) return;
-        const results = readRaces(res?.data)[0]?.Results || [];
-        box.innerHTML = racePodiumHtml(results) || '<p class="subtle">Данных о подиуме пока нет.</p>';
-        showDataEdition($('#lastRaceEdition'), dataEdition(res));
-      };
       const saved = readSnapshot(path);
-      if (saved) paint(saved);
-      if (!saved && state.tab === 'home') paint(await request(path, { background: true }));
+      const options = { background: true, signal: _currentTabAbortController?.signal };
+      const primary = saved || (state.tab === 'home' ? await request(path, options).catch(error => {
+        if (error.name === 'AbortError') throw error;
+        return null;
+      }) : null);
+      const published = readRaces(primary?.data)[0]?.Results;
+      const reserve = !published?.length && box.isConnected && state.tab === 'home'
+        ? await loadOpenF1Classification(rSeason, r, options) : null;
+      if (!box.isConnected || options.signal?.aborted) return;
+      box.innerHTML = racePodiumHtml(published?.length ? published : reserve?.results) ||
+        '<p class="subtle">Данных о подиуме пока нет.</p>';
+      const edition = reserve || (published?.length ? primary : null);
+      showDataEdition($('#lastRaceEdition'), dataEdition(edition), reserve ? 'OpenF1' : edition ? 'Jolpica' : '');
     } catch {
       if (box.isConnected) box.textContent = 'Не удалось загрузить подиум.';
     }

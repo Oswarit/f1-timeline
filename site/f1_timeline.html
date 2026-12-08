@@ -4932,6 +4932,7 @@ a.lp-chip:focus-visible { outline: 2px solid var(--red2); outline-offset: 2px; }
 .spoiler-setting { display: inline-flex; align-items: center; gap: 8px; min-height: 44px; align-self: flex-start; font-size: var(--fs-14); cursor: pointer; }
 .spoiler-setting input { accent-color: var(--red); }
 .mask-home #home :is(.home-outcome, #seasonCard, .hero-fight-card, #favCard, #liveCard, #lastPodium, .last-race-actions, #raceChangesCard),
+.mask-home #lastRaceEdition { display: none; }
 html:not(.mask-home) .spoiler-gate { display: none !important; }
 .standing-asof, .control-label { color: var(--muted); font-size: var(--fs-13); }
 .standing-asof { margin: 0 0 8px; }
@@ -7675,7 +7676,7 @@ function uiIcon(name) {
 }
 
 function racePodiumHtml(results) {
-  const top = (results || []).filter(r => ['1', '2', '3'].includes(String(r.position))).sort((a, b) => Number(a.position) - Number(b.position));
+  const top = (results || []).filter(r => ['1', '2', '3'].includes(String(r.position)) && !r.excludedFromPodium).sort((a, b) => Number(a.position) - Number(b.position));
   if (top.length < 3) return '';
   const order = [top[1], top[0], top[2]];  // P2, P1, P3 as on a real podium
   return `<div class="podium" role="group" aria-label="Подиум гонки">${order.map(r => {
@@ -9252,6 +9253,48 @@ async function findOpenF1Session(season, race, sessionName = 'Race', options = {
   return matchOpenF1Session(rows, season, race, sessionName, options.start);
 }
 
+async function loadOpenF1Classification(season, race, options = {}) {
+  const start = race && scheduleMoment(race);
+  if (!Number.isFinite(start) || start >= Date.now() ||
+      race.is_cancelled || race.isCancelled || !isRaceCompleted({ ...race, season })) return null;
+  try {
+    const session = await findOpenF1Session(season, race, 'Race', options);
+    const end = Date.parse(session?.date_end);
+    if (!Number.isFinite(end) || end > Date.now()) return null;
+
+    const key = session.session_key;
+    const result = await openF1GetResult(`session_result?session_key=${key}`, { ...options, season });
+    const rows = result.data;
+    const numbers = new Set(rows.map(row => row.driver_number));
+    if (rows.length < 3 || numbers.size !== rows.length || rows.some(row => row.session_key !== key)) return null;
+    const roster = await openF1Get(`drivers?session_key=${key}`, null, { ...options, season });
+    const drivers = new Map(roster.filter(row => row.session_key === key).map(row => [row.driver_number, row]));
+    if (rows.some(row => !drivers.has(row.driver_number))) return null;
+
+    const results = rows.map(row => {
+      const driver = drivers.get(row.driver_number);
+      let status = '—';
+      if (row.dsq) status = 'DSQ';
+      else if (row.dns) status = 'DNS';
+      else if (row.dnf) status = 'DNF';
+      else if (row.dsq === false && row.dns === false && row.dnf === false && row.position != null) status = 'Финиш';
+      const position = Number.isInteger(row.position) && row.position > 0 ? String(row.position) : null;
+      return {
+        position, status, excludedFromPodium: status !== 'Финиш',
+        Driver: { givenName: driver.first_name, familyName: driver.last_name || driver.full_name || String(row.driver_number), code: driver.name_acronym },
+        Constructor: { name: driver.team_name },
+        laps: row.number_of_laps, points: row.points
+      };
+    });
+    results.sort((a, b) => Number(a.position ?? Infinity) - Number(b.position ?? Infinity));
+    if (!['1', '2', '3'].every(position => results.some(row => row.position === position && !row.excludedFromPodium))) return null;
+    return { ...result, results };
+  } catch (error) {
+    if (error.name === 'AbortError') throw error;
+    return null;
+  }
+}
+
 async function loadRaceControlEvents(season, race) {
   const signal = window._modalAbortController?.signal;
   const session = await findOpenF1Session(season, race, 'Race', { signal });
@@ -9798,15 +9841,20 @@ function renderLastRace(races) {
   (async () => {
     try {
       const path = `${rSeason}/${r.round}/results.json`;
-      const paint = res => {
-        if (!box.isConnected) return;
-        const results = readRaces(res?.data)[0]?.Results || [];
-        box.innerHTML = racePodiumHtml(results) || '<p class="subtle">Данных о подиуме пока нет.</p>';
-        showDataEdition($('#lastRaceEdition'), dataEdition(res));
-      };
       const saved = readSnapshot(path);
-      if (saved) paint(saved);
-      if (!saved && state.tab === 'home') paint(await request(path, { background: true }));
+      const options = { background: true, signal: _currentTabAbortController?.signal };
+      const primary = saved || (state.tab === 'home' ? await request(path, options).catch(error => {
+        if (error.name === 'AbortError') throw error;
+        return null;
+      }) : null);
+      const published = readRaces(primary?.data)[0]?.Results;
+      const reserve = !published?.length && box.isConnected && state.tab === 'home'
+        ? await loadOpenF1Classification(rSeason, r, options) : null;
+      if (!box.isConnected || options.signal?.aborted) return;
+      box.innerHTML = racePodiumHtml(published?.length ? published : reserve?.results) ||
+        '<p class="subtle">Данных о подиуме пока нет.</p>';
+      const edition = reserve || (published?.length ? primary : null);
+      showDataEdition($('#lastRaceEdition'), dataEdition(edition), reserve ? 'OpenF1' : edition ? 'Jolpica' : '');
     } catch {
       if (box.isConnected) box.textContent = 'Не удалось загрузить подиум.';
     }
@@ -11973,9 +12021,9 @@ async function loadRaceDetails(round, targetSeason, winSeq, initialRace) {
 
     const fetchJobs = [];
     if (!hasKnownResults && !isFutureSeason) {
-      if (!rRes) {
-        fetchJobs.push(request(`${targetSeason}/${round}/results.json`, { priority: true }).then(v => { rRes = v; }).catch(() => {}));
-      }
+      fetchJobs.push(request(`${targetSeason}/${round}/results.json`, {
+        priority: true, signal: window._modalAbortController?.signal
+      }).then(v => { rRes = v; }).catch(() => {}));
       if (!qRes) {
         fetchJobs.push(request(`${targetSeason}/${round}/qualifying.json?limit=100`, { priority: true }).then(v => { qRes = v; }).catch(() => {}));
       }
@@ -12056,6 +12104,11 @@ async function loadRaceDetails(round, targetSeason, winSeq, initialRace) {
         Circuit: { circuitName: 'Трасса уточняется', Location: { locality: '', country: '' } }
       };
     }
+
+    const signal = window._modalAbortController?.signal;
+    const reserve = !hasKnownResults && !isFutureSeason
+      ? await loadOpenF1Classification(targetSeason, race, { signal, priority: true }) : null;
+    if (WinSeq.n !== winSeq || signal?.aborted) return;
 
     const rMoment = scheduleMoment(race);
     const future = !hasKnownResults && Boolean(
@@ -12155,6 +12208,26 @@ async function loadRaceDetails(round, targetSeason, winSeq, initialRace) {
         </table>
       </div>
     ` : '';
+
+    if (reserve) {
+      const cell = value => esc(typeof value === 'number' && Number.isFinite(value) ? fmtNum(value) : '—');
+      const rows = reserve.results.map(row => `<tr>
+        <td>${esc(row.position ?? '—')}</td><td><b>${esc(driverName(row.Driver))}</b></td>
+        <td>${esc(row.Constructor.name || '—')}</td><td class="num">${cell(row.laps)}</td>
+        <td class="num">${cell(row.points)}</td><td>${esc(row.status)}</td>
+      </tr>`).join('');
+      openModal(
+        `<h2>${esc(ruGP(race.raceName))}</h2><p class="subtle">${esc(race.Circuit?.circuitName)} · ${esc(fmtSchedule(race))}</p>`,
+        `<h3>Результаты гонки</h3><p id="raceClassificationEdition" class="standing-asof"></p>
+        ${racePodiumHtml(reserve.results)}
+        <div class="table-wrap"><table aria-label="Результаты гонки OpenF1"><thead><tr>
+          <th>#</th><th>Пилот</th><th>Конструктор</th><th>Круги</th><th>Очки</th><th>Статус</th>
+        </tr></thead><tbody>${rows}</tbody></table></div>
+        ${qualTableHtml}${Watch.button(targetSeason, race.round)}`
+      );
+      showDataEdition($('#raceClassificationEdition'), dataEdition(reserve), 'OpenF1');
+      return;
+    }
 
     const weatherLoc = race.Circuit?.Location || {};
     const weatherHtml = `
