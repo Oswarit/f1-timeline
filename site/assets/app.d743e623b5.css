@@ -4916,3 +4916,55 @@ html:not(.mask-home) .spoiler-gate { display: none !important; }
 @keyframes driverPortraitIn { from { opacity: 0; } to { opacity: 1; } }
 @media (prefers-reduced-motion: reduce) { .dp-hero .dp-photo.loaded { animation: none; } }
 html.parsing #main { visibility: hidden; }
+
+.feature-brief, .feature-section { min-width: 0; margin: var(--gap) 0; }
+.feature-brief > div, .feature-brief > section {
+  border-top: 1px solid var(--border);
+  padding-block: 14px;
+}
+.feature-brief h2, .feature-section h2 { margin: 0 0 .45rem; }
+.feature-title {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: .3rem 1rem;
+}
+.feature-links { display: flex; flex-wrap: wrap; gap: .65rem 1.15rem; }
+.feature-brief [hidden] { display: none; }
+#predictionPanel { scroll-margin-block-start: 6rem; }
+
+#nav > #desktopMore { flex: 1 0 auto; justify-content: center; }
+#nav :is(button,a) .nav-key { display: none; }
+.more-sheet-box { max-height: 73vh; max-height: 73dvh; overflow-y: auto; }
+@media (min-width: 721px) {
+  .more-sheet.open { display: grid; position: fixed; inset: 0; z-index: 899; place-items: start center; padding: 126px 16px 16px; background: rgba(4,5,7,.54); }
+  .more-sheet-box { display: grid; width: min(390px, 100%); gap: 3px; padding: 12px; border: 1px solid var(--line); border-radius: 16px; background: var(--panel); box-shadow: var(--shadow-lg); }
+  .more-sheet-box a { gap: 12px; align-items: center; padding: 10px 12px; border-radius: 8px; color: var(--text); }
+  .more-sheet-box a:hover, .more-sheet-box a:focus-visible { background: var(--panel2); }
+}
+#home.season-finished .hero-scene { grid-template-columns: minmax(0, .9fr) minmax(0, 1.1fr); grid-template-areas: 'season fight' 'offseason offseason'; }
+#home.season-finished #seasonCard { grid-area: season; }
+#home.season-finished .hero-fight-card { grid-area: fight; display: grid; align-content: center; gap: 8px; min-width: 0; }
+#home.season-finished #homeScene { grid-area: offseason; display: block; min-height: 0 !important; padding: 8px 12px; border: 0; border-radius: 0; box-shadow: none; background: none; }
+#home.season-finished #homeScene::before { display: none; }
+#home.season-finished #homeScene .scene-info { flex-flow: row wrap; align-items: center; justify-content: space-between; gap: 5px 16px; }
+#home.season-finished #homeScene .scene-info > :not(#nextName, #nextEdition, .spoiler-setting),
+#home.season-finished #homeScene .scene-track, #home.season-finished #mobileTrack { display: none !important; }
+#home.season-finished .scene #nextName { min-height: 0; color: var(--muted); font: 600 var(--fs-14)/1.4 var(--font-body); text-transform: none; }
+#home.season-finished :is(.spoiler-setting, #nextEdition, #fightEdition) { margin: 0; }
+#home.season-finished .scene-season { grid-template-columns: minmax(0, 1fr); grid-template-areas: 'head' 'gap' 'copy' 'act'; gap: 8px; }
+#home.season-finished .scene-season.is-champion { grid-template-areas: 'hall' 'gap' 'copy'; }
+#home.season-finished .is-champion .scene-season-head { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+#home.season-finished .is-champion .hero-actions { display: none; }
+#home.season-finished .scene-season #heroCopy { min-height: 0; }
+#home.season-finished #heroGap { display: flex; align-items: center; gap: 10px; }
+#home.season-finished #heroGap:empty { display: none; }
+#home.season-finished .hall-foot { margin-top: 8px; }
+#home.season-finished .hall-name { font-size: clamp(1.7rem, 3.2vw, 3.3rem); }
+@media (max-width: 850px) {
+  #home.season-finished .hero-scene { grid-template-columns: minmax(0, 1fr); grid-template-areas: 'season' 'fight' 'offseason'; }
+  #home.season-finished .scene-season.is-champion, #home.season-finished .hero-fight-card { padding: 14px 18px; }
+  #home.season-finished .hero-fight-card .hero-fight { min-height: 0; }
+  #home.season-finished .hero-fight-card .hf-chart { height: 113px !important; }
+}

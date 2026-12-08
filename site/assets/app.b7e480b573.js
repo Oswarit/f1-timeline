@@ -638,105 +638,213 @@ const CONFIG = {
   retries: 1,
   seasonStart: 2018,
   maxConcurrent: 6,
-  retryDelayMs: 150
+  retryDelayMs: 600
 };
 
-function recordRateTimestamp() {
-  try {
-    const now = Date.now();
-    const raw = safeStorage.get('f1tl:rate:timestamps');
-    let list = raw ? JSON.parse(raw) : [];
-    if (!Array.isArray(list)) list = [];
-    list = list.filter(t => (now - t) < 3600000);
-    list.push(now);
-    safeStorage.set('f1tl:rate:timestamps', JSON.stringify(list));
-  } catch {}
-}
-
-function getHourlyRequestCount() {
-  try {
-    const now = Date.now();
-    const raw = safeStorage.get('f1tl:rate:timestamps');
-    if (!raw) return 0;
-    let list = JSON.parse(raw);
-    if (!Array.isArray(list)) return 0;
-    const valid = list.filter(t => (now - t) < 3600000);
-    if (valid.length !== list.length) {
-      safeStorage.set('f1tl:rate:timestamps', JSON.stringify(valid));
-    }
-    return valid.length;
-  } catch {
-    return 0;
+class DataRequestError extends Error {
+  constructor(message, status = 0, retryAt = 0) {
+    super(message);
+    this.name = 'DataRequestError';
+    this.status = status;
+    this.retryAt = retryAt;
   }
 }
 
-const _requestQueue = [];
-let _activeRequestsCount = 0;
-
-const _requestTimestamps = [];
-const MAX_REQUESTS_PER_SECOND = 4;
-
-function _processQueue() {
-  const now = Date.now();
-  while (_requestTimestamps.length > 0 && now - _requestTimestamps[0] >= 1000) {
-    _requestTimestamps.shift();
-  }
-
-  while (_activeRequestsCount < CONFIG.maxConcurrent && _requestQueue.length > 0) {
-    if (_requestTimestamps.length >= MAX_REQUESTS_PER_SECOND) {
-      const waitMs = Math.max(25, 1000 - (now - _requestTimestamps[0]) + 10);
-      setTimeout(_processQueue, waitMs);
-      break;
-    }
-    const nextTask = _requestQueue.shift();
-    _activeRequestsCount++;
-    _requestTimestamps.push(Date.now());
-    Promise.resolve()
-      .then(() => nextTask())
-      .finally(() => {
-        _activeRequestsCount = Math.max(0, _activeRequestsCount - 1);
-        _processQueue();
-      });
-  }
+function cancelledRequest() {
+  return new DOMException('Aborted', 'AbortError');
 }
 
-function queueRequest(fn, signal = null, priority = false) {
-  return new Promise((resolve, reject) => {
-    if (signal?.aborted) return reject(new Error('Aborted'));
-    let onAbort = null;
-    const cleanup = () => {
-      if (signal && onAbort) {
-        signal.removeEventListener('abort', onAbort);
-        onAbort = null;
+const DataGateway = {
+  limits: {
+    jolpica: { concurrent: 3, windows: [[4, 1000], [450, 3600000]] },
+    openf1: { concurrent: 1, windows: [[3, 1000], [30, 60000]] },
+    meteo: { concurrent: 2, windows: [[8, 1000], [60, 60000], [400, 3600000], [4000, 86400000]] }
+  },
+  providers: {},
+  active: 0,
+  provider(name) {
+    return this.providers[name] ||= { name, active: 0, queue: [], times: [], failures: 0, retryAt: 0, timer: null };
+  },
+  cooldown(source) {
+    try {
+      const saved = JSON.parse(safeStorage.get(`f1tl:rate:${source.name}:cooldown`) || 'null');
+      if (saved?.until > Math.max(source.retryAt, Date.now())) {
+        source.retryAt = saved.until;
+        source.error = new DataRequestError(saved.message, saved.status, saved.until);
       }
-    };
-    const task = () => Promise.resolve()
-      .then(() => fn())
-      .then(
-        res => { cleanup(); resolve(res); },
-        err => { cleanup(); reject(err); }
-      );
-
-    if (signal) {
-      onAbort = () => {
-        const idx = _requestQueue.indexOf(task);
-        if (idx !== -1) {
-          _requestQueue.splice(idx, 1);
+    } catch { /* An unavailable or corrupt store leaves this tab's limits in effect. */ }
+  },
+  retryAfter(header, now = Date.now()) {
+    if (!header) return 0;
+    return /^\d+(?:\.\d+)?$/.test(header.trim()) ? now + Math.ceil(Number(header) * 1000) : Date.parse(header) || 0;
+  },
+  wait(ms, signal) {
+    if (signal.aborted) return Promise.reject(cancelledRequest());
+    return new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { signal.removeEventListener('abort', stop); resolve(); }, ms);
+      function stop() { clearTimeout(timer); reject(cancelledRequest()); }
+      signal.addEventListener('abort', stop, { once: true });
+    });
+  },
+  queue(name, task, signal, priority) {
+    const source = this.provider(name);
+    if (signal.aborted) return Promise.reject(cancelledRequest());
+    return new Promise((resolve, reject) => {
+      const job = { task, priority, resolve, reject, signal };
+      job.stop = () => { source.queue = source.queue.filter(candidate => candidate !== job); reject(cancelledRequest()); };
+      signal.addEventListener('abort', job.stop, { once: true });
+      source.queue.push(job);
+      this.drain(source);
+    });
+  },
+  rejectQueued(source, error) {
+    for (const job of source.queue.splice(0)) {
+      job.signal.removeEventListener('abort', job.stop);
+      job.reject(error);
+    }
+  },
+  drain(source) {
+    clearTimeout(source.timer);
+    this.cooldown(source);
+    const now = Date.now();
+    if (source.retryAt > now) {
+      this.rejectQueued(source, new DataRequestError(source.error.message, source.error.status, source.retryAt));
+      return;
+    }
+    const policy = this.limits[source.name];
+    const timestampKey = source.name === 'jolpica' ? 'f1tl:rate:timestamps' : `f1tl:rate:${source.name}`;
+    try {
+      const saved = JSON.parse(safeStorage.get(timestampKey) || 'null');
+      if (Array.isArray(saved)) source.times = saved.filter(Number.isFinite);
+    } catch {}
+    source.times = source.times.filter(t => t <= now && now - t < policy.windows.at(-1)[1]);
+    while (this.active < CONFIG.maxConcurrent && source.active < policy.concurrent && source.queue.length) {
+      const next = Math.max(...policy.windows.map(([cap, span]) => {
+        const last = source.times.at(-cap);
+        return last === undefined ? 0 : last + span;
+      }));
+      if (next > now) {
+        if (next - now <= 1500) {
+          source.timer = setTimeout(() => this.drain(source), next - now + 5);
+        } else {
+          // A sustained quota can hold the slot shut for an hour. Let screens fall back now.
+          source.retryAt = next;
+          source.error = new DataRequestError('Достигнут локальный лимит запросов', 429, next);
+          Health.mark(source.name, false, { error: source.error.message });
+          this.rejectQueued(source, source.error);
         }
-        cleanup();
-        reject(new Error('Aborted'));
+        return;
+      }
+      const firstPriority = source.queue.findIndex(job => job.priority);
+      const [job] = source.queue.splice(Math.max(0, firstPriority), 1);
+      job.signal.removeEventListener('abort', job.stop);
+      source.active++;
+      this.active++;
+      source.times.push(Date.now());
+      safeStorage.set(timestampKey, JSON.stringify(source.times));
+      job.task().then(job.resolve, job.reject).finally(() => {
+        source.active--;
+        this.active--;
+        for (const provider of Object.values(this.providers)) if (provider.queue.length) this.drain(provider);
+      });
+    }
+  },
+  async attempt(name, url, { timeout, signal, priority, parse }) {
+    return this.queue(name, async () => {
+      const controller = new AbortController();
+      const stop = () => controller.abort();
+      const timer = setTimeout(stop, timeout);
+      signal.addEventListener('abort', stop, { once: true });
+      try {
+        if (signal.aborted) throw cancelledRequest();
+        const res = await fetch(url, { signal: controller.signal, cache: 'no-store', headers: { Accept: 'application/json' } });
+        if (!res.ok) throw new DataRequestError(`HTTP ${res.status}`, res.status, this.retryAfter(res.headers.get('Retry-After')));
+        return parse(await safeReadJson(res));
+      } catch (error) {
+        if (signal.aborted) throw cancelledRequest();
+        if (controller.signal.aborted) throw new DataRequestError('Таймаут запроса');
+        throw error;
+      } finally {
+        clearTimeout(timer);
+        signal.removeEventListener('abort', stop);
+      }
+    }, signal, priority);
+  },
+  async run(name, url, options) {
+    const source = this.provider(name);
+    const start = performance.now();
+    const { signal, retries, background } = options;
+    this.cooldown(source);
+    if (navigator.onLine === false || (background && document.hidden)) throw new DataRequestError(navigator.onLine === false ? 'Офлайн' : 'Вкладка скрыта');
+    if (source.retryAt > Date.now()) {
+      Health.mark(name, false, { error: source.error.message });
+      throw new DataRequestError(source.error.message, source.error.status, source.retryAt);
+    }
+    Health.pending(name, 1);
+    try {
+      for (let attempt = 0; ; attempt++) {
+        try {
+          const parsed = await this.attempt(name, url, options);
+          if (source.retryAt <= Date.now()) {
+            source.failures = 0;
+            Health.mark(name, true, { data: false, ms: Math.round(performance.now() - start) });
+          }
+          return parsed;
+        } catch (error) {
+          if (signal.aborted) throw cancelledRequest();
+          const status = error.status || 0;
+          const now = Date.now();
+          if (source.retryAt > now) throw error;
+          const temporary = !status || status >= 500;
+          const denied = status === 401 || status === 403;
+          if (temporary) source.failures++;
+          const backoff = Math.min(30000, CONFIG.retryDelayMs * 2 ** Math.max(0, source.failures - 1)) * (0.75 + Math.random() * 0.5);
+          if (status === 429 || denied || source.failures >= 3 || error.retryAt > now) {
+            source.retryAt = Math.max(error.retryAt || 0, now + (denied ? 2 * 60000 : status === 429 ? 60000 : Math.max(10000, backoff)));
+            source.error = error;
+            safeStorage.set(`f1tl:rate:${name}:cooldown`, JSON.stringify({ until: source.retryAt, status, message: error.message }));
+            this.drain(source);
+          }
+          if (denied || status === 429 || temporary) Health.mark(name, false, { error: error.message });
+          if (!temporary || source.retryAt > now || attempt >= retries) throw error;
+          await this.wait(backoff, signal);
+        }
+      }
+    } finally { Health.pending(name, -1); }
+  },
+  network(name, url, { signal, background = false, ...options } = {}) {
+    if (signal?.aborted || (background && document.hidden)) return Promise.reject(cancelledRequest());
+    const key = `${name}:${url}`;
+    let entry = state.inflight.get(key);
+    if (!entry || entry.controller.signal.aborted) {
+      const controller = new AbortController();
+      entry = { controller, subscribers: 0 };
+      state.inflight.set(key, entry);
+      const current = entry;
+      entry.promise = this.run(name, url, {
+        timeout: CONFIG.timeout, retries: CONFIG.retries, priority: false,
+        parse: data => data, ...options, signal: controller.signal, background
+      }).finally(() => { if (state.inflight.get(key) === current) state.inflight.delete(key); });
+    }
+    entry.subscribers++;
+    return new Promise((resolve, reject) => {
+      let done = false;
+      const finish = (callback, value) => {
+        if (done) return;
+        done = true;
+        signal?.removeEventListener('abort', stop);
+        entry.subscribers--;
+        callback(value);
       };
-      signal.addEventListener('abort', onAbort, { once: true });
-    }
-
-    if (priority) {
-      _requestQueue.unshift(task);
-    } else {
-      _requestQueue.push(task);
-    }
-    _processQueue();
-  });
-}
+      const stop = () => {
+        finish(reject, cancelledRequest());
+        if (!entry.subscribers) entry.controller.abort();
+      };
+      signal?.addEventListener('abort', stop, { once: true });
+      entry.promise.then(data => finish(resolve, data), error => finish(reject, error));
+    });
+  }
+};
 
 const CURRENT_SEASON = (() => {
   const now = new Date();
@@ -797,13 +905,14 @@ const state = {
 const safeStorage = {
   _mem: new Map(),
   get(key) {
+    if (this._mem.has(key)) return this._mem.get(key);
     try {
       if (typeof window !== 'undefined' && window.localStorage) {
         const v = window.localStorage.getItem(key);
         if (v !== null) return v;
       }
     } catch {}
-    return this._mem.get(key) || null;
+    return null;
   },
   has(key) {
     try {
@@ -817,6 +926,7 @@ const safeStorage = {
     try {
       if (typeof window !== 'undefined' && window.localStorage) {
         window.localStorage.setItem(key, String(val));
+        this._mem.delete(key);
         return;
       }
     } catch (e) {
@@ -831,7 +941,7 @@ const safeStorage = {
           const items = [];
           for (let i = 0; i < window.localStorage.length; i++) {
             const k = window.localStorage.key(i);
-            if (k && k.startsWith('f1tl:')) {
+            if (k && (k.startsWith('f1tl:v4:') || k.startsWith('f1tl:wx:'))) {
               let ts = 0;
               try {
                 const parsed = JSON.parse(window.localStorage.getItem(k));
@@ -846,6 +956,7 @@ const safeStorage = {
             window.localStorage.removeItem(items[i].key);
           }
           window.localStorage.setItem(key, String(val));
+          this._mem.delete(key);
           return;
         } catch {}
       }
@@ -937,61 +1048,40 @@ const f1IdbStore = {
   async get(path) {
     if (!path) return null;
     const clean = String(path).replace(/^\/+/, '');
-    const cleanNoQuery = clean.split('?')[0];
     try {
       const db = await this.getDb();
       if (!db) return null;
       return new Promise((resolve) => {
         const tx = db.transaction(this.storeName, 'readonly');
-        const store = tx.objectStore(this.storeName);
-        const req1 = store.get(clean);
-        req1.onsuccess = () => {
-          if (req1.result) return resolve(req1.result);
-          if (clean !== cleanNoQuery) {
-            const req2 = store.get(cleanNoQuery);
-            req2.onsuccess = () => resolve(req2.result || null);
-            req2.onerror = () => resolve(null);
-          } else {
-            resolve(null);
-          }
-        };
-        req1.onerror = () => resolve(null);
+        const req = tx.objectStore(this.storeName).get(clean);
+        req.onsuccess = () => resolve(req.result || null);
+        req.onerror = () => resolve(null);
+        tx.onabort = () => resolve(null);
       });
-    } catch {
-      return null;
-    }
+    } catch { return null; }
   },
-  async set(path, data, ts = Date.now()) {
+  async set(path, data, ts = Date.now(), metadata = {}) {
     if (!path || !data) return false;
     const clean = String(path).replace(/^\/+/, '');
-    const cleanNoQuery = clean.split('?')[0];
-    try {
-      if (typeof getEmbeddedSnapshot === 'function') {
-        const snap = getEmbeddedSnapshot();
-        if (snap && snap.endpoints) {
-          snap.endpoints[clean] = data;
-          snap.endpoints[cleanNoQuery] = data;
-          if (typeof _snapshotLookupCache !== 'undefined') {
-            _snapshotLookupCache.delete(clean);
-            _snapshotLookupCache.delete(cleanNoQuery);
-            _snapshotLookupCache.delete(path);
-          }
-        }
-      }
-    } catch {}
+    const snap = metadata.provider === 'jolpica' && getEmbeddedSnapshot();
+    if (snap?.endpoints && !clean.includes('?')) {
+      snap.endpoints[clean] = data;
+      _snapshotLookupCache.set(clean, { data, ts, ...metadata, source: 'snapshot', status: 'SNAPSHOT' });
+    }
     try {
       const db = await this.getDb();
       if (!db) return false;
       return new Promise((resolve) => {
         const tx = db.transaction(this.storeName, 'readwrite');
         const store = tx.objectStore(this.storeName);
-        store.put({ path: clean, data, ts });
+        const prior = store.get(clean);
+        prior.onsuccess = () => {
+          if (!prior.result || prior.result.ts <= ts) store.put({ path: clean, data, ts, ...metadata });
+        };
         tx.oncomplete = () => resolve(true);
-        tx.onerror = () => resolve(false);
+        tx.onabort = tx.onerror = () => resolve(false);
       });
-    } catch {
-      return false;
-    }
+    } catch { return false; }
   },
   async getAll() {
     try {
@@ -1270,67 +1360,7 @@ function findOfficialFastestLap(results) {
   return best || results.find(r => r?.FastestLap || r?.fastestLap) || null;
 }
 
-async function showShareableRaceReport(race, winner, results = [], pitStops = []) {
-  if (!race) return;
-  const raceSeason = Number(race.season || state.season);
-  const winnerObj = winner || results[0] || null;
-  const winnerName = winnerObj ? driverName(winnerObj.Driver) : (results.length ? '—' : 'Не загружено');
-  const fastest = findOfficialFastestLap(results);
-  const flText = fastest
-    ? `${driverName(fastest.Driver)} (${fastest.FastestLap?.Time?.time || '—'})`
-    : (raceSeason < 2004 ? 'Не регистрировался (до 2004 г.)' : (results.length ? '—' : 'Не загружено'));
-  const pitCountText = pitStops.length
-    ? `${pitStops.length}`
-    : (raceSeason < 2011 ? 'Нет данных (до 2011 г.)' : (results.length ? '0' : 'Не загружено'));
-  const medals = ['🥇', '🥈', '🥉'];
-  const top3 = results.slice(0, 3).map((r, i) => `${medals[i] || `P${r.position}`} P${r.position}: ${driverName(r.Driver)} (${r.Constructor?.name || '—'}) — ${r.Time?.time || r.status || `${r.points} pts`}`).join('\n');
-  const top5 = results.slice(0, 5).map(r => `  P${r.position}: ${driverName(r.Driver)} (${r.Constructor?.name || '—'}) - ${r.points} pts`).join('\n');
-  const shareUrl = (typeof window !== 'undefined' && window.location?.href) ? window.location.href : './f1_timeline.html';
-  const report = [
-    `🏎️ F1 RACE REPORT: ${ruGP(race.raceName)} (${raceSeason || state.season})`,
-    `Автодром: ${race.Circuit?.circuitName || '—'} · Дата: ${fmtSchedule(race)}`,
-    `🏆 Победитель: ${winnerName} (${winnerObj?.Constructor?.name || '—'})`,
-    `🏁 Подиум (Топ-3):`,
-    top3 || '  (Результаты формируются)',
-    `Лучший круг: ${flText}`,
-    `🔧 Всего пит-стопов: ${pitCountText}`,
-    `\n🏁 ТОП-5 ФИНИШЁРОВ:`,
-    top5 || '  (Результаты формируются)',
-    `🔗 ${shareUrl}`,
-    `Сгенерировано в F1 Timeline 2.0`
-  ].join('\n');
-
-  const copyFallback = async () => {
-    if (typeof navigator !== 'undefined' && navigator.clipboard?.writeText) {
-      try {
-        await navigator.clipboard.writeText(report);
-        toast('Результаты гонки скопированы в буфер обмена');
-        return true;
-      } catch {}
-    }
-    toast('Результаты гонки подготовлены для шеринга');
-    return false;
-  };
-
-  if (typeof navigator !== 'undefined' && typeof navigator.share === 'function') {
-    try {
-      await navigator.share({
-        title: `${ruGP(race.raceName)} (${raceSeason}) — Результаты F1`,
-        text: report,
-        url: shareUrl
-      });
-      toast('Результаты гонки отправлены');
-      return report;
-    } catch (err) {
-      if (err && err.name === 'AbortError') return report;
-      await copyFallback();
-      return report;
-    }
-  }
-
-  await copyFallback();
-  return report;
-}
+async function showShareableRaceReport(...args) { const self = showShareableRaceReport; await LazyMod.load(); if (showShareableRaceReport === self) throw new Error("showShareableRaceReport: second script missing"); return showShareableRaceReport(...args); }
 if (typeof window !== 'undefined') {
   window.showShareableRaceReport = showShareableRaceReport;
   window.shareRaceResults = showShareableRaceReport;
@@ -1352,24 +1382,16 @@ function teamColor(name) {
 }
 
 // Плашка состояния: на экране одно понятное слово, подробности в подсказке и в окне «Состояние источников».
-function statusWords(type, text) {
-  const t = String(text || '');
-  const hm = ts => new Date(ts).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
-  const date = (t.match(/от (.+)$/) || [])[1];
-  if (type === 'updated') return /ОНЛАЙН/.test(t) ? ['В сети', 'Соединение восстановлено', 'updated'] : ['Свежие', `Данные получены из сети в ${hm(Date.now())}`, 'updated'];
-  if (type === 'cached' && /АРХИВ/.test(t)) return ['Архив', 'Архивный сезон: данные встроены в сайт', 'cached'];
-  if (type === 'cached') return ['Из памяти', 'Показаны сохранённые данные', 'cached'];
-  if (type === 'snapshot') return ['Без сети', `Сеть недоступна: показан встроенный снимок${date ? ` от ${date}` : ''}`, 'snapshot'];
-  if (type === 'offline' && /ЧАСТИЧ/.test(t)) return ['Частично', 'Часть данных не загрузилась, показано то, что есть', 'offline'];
-  if (type === 'offline') return ['Без сети', /НЕТ ДАННЫХ|ОШИБКА/.test(t) ? 'Нет связи с сервером, данных нет' : t === 'OFFLINE' ? 'Устройство не в сети' : 'Сеть недоступна: показаны сохранённые данные', 'offline'];
-  if (type === 'error') return ['Ошибка', 'Не удалось обновить данные', 'error'];
-  return ['Загрузка', 'Проверяю свежие данные', ''];
+function statusWords(type) {
+  if (navigator.onLine === false) return ['Офлайн', 'Устройство не в сети', 'offline'];
+  if (type) return ['Источники', 'Актуальность показана у каждого блока', ''];
+  return ['Обновляется', 'Проверяем актуальность данных', ''];
 }
 
-function setStatus(type, text) {
+function setStatus(type) {
   const el = $('#status');
   if (!el) return;
-  const [word, detail, cls] = statusWords(type, text);
+  const [word, detail, cls] = statusWords(type);
   el.className = `status ${cls}`;
   const t = $('#statusText');
   if (t) t.textContent = word;
@@ -1464,9 +1486,11 @@ function readSnapshot(path) {
   if (!snap || !snap.endpoints) return null;
   const clean = String(path).replace(/^\/+/, '');
   const cleanNoQuery = clean.split('?')[0];
-  const data = snap.endpoints[clean] || snap.endpoints[cleanNoQuery];
+  const query = new URLSearchParams(clean.split('?')[1] || '');
+  const fallback = [...query].every(([key, value]) => key === 'limit' || (key === 'offset' && value === '0'));
+  const data = snap.endpoints[clean] || (fallback ? snap.endpoints[cleanNoQuery] : null);
   if (data) {
-    const ts = snap._metadata?.generatedAt ? new Date(snap._metadata.generatedAt).getTime() : Date.now();
+    const ts = snap._metadata?.generatedAt ? new Date(snap._metadata.generatedAt).getTime() : null;
     const res = { data, source: 'snapshot', ts, status: 'SNAPSHOT' };
     _snapshotLookupCache.set(path, res);
     return res;
@@ -1560,48 +1584,14 @@ const ChartLib = {
   then(fn) { this.load().then(() => { try { fn(); } catch (e) { console.warn('chart', e); } }); }
 };
 
-function writeCache(path, data) {
-  try {
-    safeStorage.set(cacheKey(path), JSON.stringify({ ts: Date.now(), data }));
-  } catch (e) {
-    try {
-      const items = [];
-      for (let i = 0; i < safeStorage.length(); i++) {
-        const k = safeStorage.key(i);
-        if (k && k.startsWith('f1tl:')) {
-          let ts = 0;
-          try {
-            const parsed = JSON.parse(safeStorage.get(k));
-            ts = parsed?.ts || 0;
-          } catch {}
-          items.push({ key: k, ts });
-        }
-      }
-      items.sort((a, b) => a.ts - b.ts);
-      for (let i = 0; i < Math.ceil(items.length * 0.4); i++) {
-        safeStorage.remove(items[i].key);
-      }
-      safeStorage.set(cacheKey(path), JSON.stringify({ ts: Date.now(), data }));
-    } catch {}
+function writeCache(path, data, metadata = {}, { local = true } = {}) {
+  const ts = metadata.receivedAt || Date.now();
+  if (local) {
+    try { safeStorage.set(cacheKey(path), JSON.stringify({ ts, data, ...metadata })); } catch {}
   }
-  try {
-    if (typeof f1IdbStore !== 'undefined' && f1IdbStore.set) {
-      f1IdbStore.set(path, data);
-    }
-  } catch {}
+  f1IdbStore.set(path, data, ts, metadata).catch(() => {});
 }
 
-function withTimeout(fnOrPromise, ms = CONFIG.timeout) {
-  const ctrl = new AbortController();
-  const timer = setTimeout(() => ctrl.abort(new Error('timeout')), ms);
-  const promise = typeof fnOrPromise === 'function' ? fnOrPromise(ctrl.signal) : fnOrPromise;
-  return Promise.race([
-    promise,
-    new Promise((_, reject) => {
-      ctrl.signal.addEventListener('abort', () => reject(new Error('timeout')), { once: true });
-    })
-  ]).finally(() => clearTimeout(timer));
-}
 
 async function safeReadJson(res) {
   const text = await res.text();
@@ -1618,219 +1608,192 @@ function isLiveSeasonPath(path) {
   return Boolean(m && Number(m[1]) >= CURRENT_SEASON);
 }
 
-async function request(path, { force = false, signal = null, timeout = CONFIG.timeout, retries = CONFIG.retries, priority = false } = {}) {
-  const inflightKey = `${path}::force=${Boolean(force)}`;
-  if (state.inflight.has(inflightKey)) return state.inflight.get(inflightKey);
+function endpointMetadata(provider, path, data, ts) {
+  const session = /[?&]session_key=(\d+)/.exec(path)?.[1];
+  const race = /^(\d{4})\/(\d+)\/(results|qualifying|sprint|laps|pitstops)\.json/.exec(path);
+  const season = /^(\d{4})(?:[./]|$)/.exec(path)?.[1] || /[?&]year=(\d{4})/.exec(path)?.[1];
+  const sessionKey = Number(session || data?.[0]?.session_key) || null;
+  return {
+    provider, season: Number(season || data?.MRData?.RaceTable?.season || data?.[0]?.year) || null,
+    round: Number(race?.[2]) || null, sessionKey,
+    sessionId: sessionKey ? String(sessionKey) : race ? race.slice(1).join('/') : null,
+    receivedAt: ts, lastSuccessAt: ts, freshUntil: ts ? ts + getEndpointTTL(path) : null
+  };
+}
 
-  const endpointUrl = `${CONFIG.api}/${path}`;
+function gatewayResult(provider, path, entry, source, status, freshness, error) {
+  const { ts, data, ...metadata } = entry;
+  return { data, ts, ...endpointMetadata(provider, path, data, ts), ...metadata, source, status, freshness, error };
+}
 
-  const task = (async () => {
-    if (SnapshotStore.needs(path)) await SnapshotStore.ensure(path);
-    const cached = readCache(path, { allowStale: false });
-    if (cached && !force) {
-      return { data: cached.data, source: 'cache', ts: cached.ts, status: 'CACHE' };
-    }
-
-    if (!force && (!isLiveSeasonPath(path) || (typeof navigator !== 'undefined' && navigator.onLine === false))) {
-      const snap = readSnapshot(path);
-      if (snap) return snap;
-    }
-
-    if (!force && typeof f1IdbStore !== 'undefined' && f1IdbStore.get) {
-      try {
-        const fromIdb = await f1IdbStore.get(path);
-        if (fromIdb && fromIdb.data) {
-          const ttl = getEndpointTTL(path);
-          const age = Date.now() - (fromIdb.ts || 0);
-          if (age < ttl || (typeof navigator !== 'undefined' && navigator.onLine === false)) {
-            return { data: fromIdb.data, source: 'indexeddb', ts: fromIdb.ts, status: 'INDEXEDDB' };
-          }
-        }
-      } catch {}
-    }
-
-    const hourlyCount = getHourlyRequestCount();
-    if (hourlyCount >= 450 && !force) {
-      toast('Приближение к лимиту Jolpica API (>450/час). Включен автономный режим.');
-      const stale = readCache(path, { allowStale: true });
-      if (stale) return { data: stale.data, source: 'stale', ts: stale.ts, status: 'STALE' };
-      const snap = readSnapshot(path);
-      if (snap) {
-        setStatus('snapshot', `ВСТРОЕННЫЙ СНЭПШОТ (СЕТЬ НЕДОСТУПНА) от ${fmtDate(snap.ts)}`);
-        return { data: snap.data, source: 'snapshot', ts: snap.ts, status: 'SNAPSHOT' };
-      }
-    }
-
-    let lastErr = null;
-    let retry429Count = 0;
-    let normalRetryCount = 0;
-    const max429Retries = 3;
-    const maxNormalRetries = Math.max(0, retries);
-
-    while (true) {
-      if (signal?.aborted) throw new Error('Aborted');
-
-      let attemptResult = null;
-      try {
-        attemptResult = await queueRequest(async () => {
-          const ctrl = new AbortController();
-          const onAbort = () => ctrl.abort(new Error('Aborted'));
-          if (signal) signal.addEventListener('abort', onAbort, { once: true });
-          const timer = setTimeout(() => ctrl.abort(new Error('TimeoutError')), timeout);
-
-          try {
-            recordRateTimestamp();
-            const res = await fetch(endpointUrl, {
-              signal: ctrl.signal,
-              headers: { Accept: 'application/json' }
-            });
-
-            if (res.status === 429) {
-              const retryAfterHeader = parseInt(res.headers.get('Retry-After'), 10);
-              const waitSec = Math.min(30, Number.isFinite(retryAfterHeader) ? retryAfterHeader : (1.5 * (retry429Count + 1)));
-              return { is429: true, waitSec };
-            }
-
-            if (!res.ok) throw new Error(`HTTP ${res.status}`);
-            const data = await safeReadJson(res);
-            if (!data || typeof data !== 'object') throw new Error('Malformed JSON response');
-            return { ok: true, data };
-          } finally {
-            clearTimeout(timer);
-            if (signal) signal.removeEventListener('abort', onAbort);
-          }
-        }, signal, priority);
-      } catch (err) {
-        lastErr = err;
-        const isAbort = err.name === 'AbortError' || err.message === 'Aborted';
-        if (isAbort || (err.message && (err.message.includes('HTTP 404') || err.message.includes('HTTP 400')))) {
-          break;
-        }
-        if (normalRetryCount < maxNormalRetries) {
-          normalRetryCount++;
-          const backoff = Math.min(1000, (CONFIG.retryDelayMs || 250) * Math.pow(2, normalRetryCount));
-          await new Promise(r => setTimeout(r, backoff));
-          continue;
-        }
-        break;
-      }
-
-      if (attemptResult?.is429) {
-        if (retry429Count < max429Retries) {
-          retry429Count++;
-          toast(`Лимит запросов Jolpica (429). Ожидание ${attemptResult.waitSec} сек…`);
-          await new Promise(r => setTimeout(r, attemptResult.waitSec * 1000));
-          continue;
-        }
-        lastErr = new Error(`HTTP 429 Rate Limit (Retry-After: ${attemptResult.waitSec}s)`);
-        break;
-      }
-
-      if (attemptResult?.ok) {
-        writeCache(path, attemptResult.data);
-        Health.mark('jolpica', true);
-        state.lastSync = Date.now();
-        return { data: attemptResult.data, source: 'network', ts: state.lastSync, status: 'NETWORK' };
-      }
-      break;
-    }
-
-    if (lastErr) Health.mark('jolpica', false, { error: lastErr.message });
-
-    const stale = readCache(path, { allowStale: true });
-    if (stale) {
-      return { data: stale.data, source: 'stale', ts: stale.ts, status: 'STALE', error: lastErr };
-    }
-
-    if (typeof f1IdbStore !== 'undefined' && f1IdbStore.get) {
-      try {
-        const idbEntry = await f1IdbStore.get(path);
-        if (idbEntry && idbEntry.data) {
-          setStatus('snapshot', `INDEXEDDB (СЕТЬ НЕДОСТУПНА) от ${fmtDate(idbEntry.ts)}`);
-          return { data: idbEntry.data, source: 'indexeddb', ts: idbEntry.ts, status: 'INDEXEDDB_FALLBACK', error: lastErr };
-        }
-      } catch {}
-    }
-
-    const snap = readSnapshot(path);
-    if (snap) {
-      setStatus('snapshot', `ВСТРОЕННЫЙ СНЭПШОТ (СЕТЬ НЕДОСТУПНА) от ${fmtDate(snap.ts)}`);
-      return { data: snap.data, source: 'snapshot', ts: snap.ts, status: 'SNAPSHOT', error: lastErr };
-    }
-
-    throw lastErr || new Error('Data unavailable');
-  })();
-
-  state.inflight.set(inflightKey, task);
-  try {
-    return await task;
-  } finally {
-    state.inflight.delete(inflightKey);
+function validateJolpica(path, data) {
+  const report = data?.MRData;
+  const table = Object.values(report || {}).find(value => value && typeof value === 'object' && !Array.isArray(value));
+  const rows = Object.values(table || {}).find(Array.isArray);
+  if (!rows || rows.some(row => !row || typeof row !== 'object')) throw new DataRequestError('Некорректный ответ Jolpica');
+  const total = Number(report.total);
+  const offset = Number(report.offset) || 0;
+  const limit = Number(report.limit);
+  let count = rows.length;
+  const section = /(?:^|\/)(results|qualifying|sprint|laps|pitstops|driverstandings|constructorstandings)(?:[/.]|$)/.exec(path)?.[1];
+  const collection = {
+    results: 'Results', qualifying: 'QualifyingResults', sprint: 'SprintResults', laps: 'Laps',
+    pitstops: 'PitStops', driverstandings: 'DriverStandings', constructorstandings: 'ConstructorStandings'
+  }[section];
+  if (collection) {
+    const entries = rows.flatMap(row => Array.isArray(row[collection]) ? row[collection] : []);
+    count = section === 'laps' ? entries.reduce((sum, lap) => sum + (lap.Timings?.length || 0), 0) : entries.length;
   }
+  if (Number.isFinite(total) && Number.isFinite(limit) && count < Math.min(limit, total - offset)) {
+    throw new DataRequestError('Неполный ответ Jolpica');
+  }
+  return { data, usable: count > 0 };
+}
+
+function validJolpica(path, data) {
+  try { return validateJolpica(path, data).usable; } catch { return false; }
+}
+
+async function request(path, { force = false, signal = null, timeout = CONFIG.timeout, retries = CONFIG.retries, priority = false, background = false } = {}) {
+  if (signal?.aborted) throw cancelledRequest();
+  if (SnapshotStore.needs(path)) await SnapshotStore.ensure(path);
+  const cached = readCache(path);
+  const local = validJolpica(path, cached?.data) ? cached : null;
+  const ttl = getEndpointTTL(path);
+  if (!force && local && Date.now() - local.ts < ttl) return gatewayResult('jolpica', path, local, 'cache', 'CACHE', navigator.onLine === false ? 'offline' : 'cached');
+  const snap = readSnapshot(path);
+  if (!force && !isLiveSeasonPath(path) && snap) return gatewayResult('jolpica', path, snap, snap.source, snap.status, 'cached');
+  const stored = await f1IdbStore.get(path);
+  if (signal?.aborted) throw cancelledRequest();
+  const idb = validJolpica(path, stored?.data) ? stored : null;
+  if (!force && idb && Date.now() - idb.ts < ttl) return gatewayResult('jolpica', path, idb, 'indexeddb', 'INDEXEDDB', navigator.onLine === false ? 'offline' : 'cached');
+  let failure;
+  let empty;
+  try {
+    const received = await DataGateway.network('jolpica', `${CONFIG.api}/${path}`, {
+      signal, timeout, retries, priority, background, parse: data => validateJolpica(path, data)
+    });
+    if (received.usable) {
+      state.lastSync = Date.now();
+      Health.recordData('jolpica', state.lastSync);
+      const metadata = endpointMetadata('jolpica', path, received.data, state.lastSync);
+      writeCache(path, received.data, metadata);
+      return gatewayResult('jolpica', path, { data: received.data, ts: state.lastSync }, 'network', 'NETWORK', 'fresh');
+    }
+    empty = received.data;
+  } catch (error) {
+    if (error.name === 'AbortError') throw error;
+    failure = error;
+  }
+  const freshness = navigator.onLine === false ? 'offline' : 'stale';
+  if (idb && (!local || idb.ts > local.ts)) return gatewayResult('jolpica', path, idb, 'indexeddb', 'INDEXEDDB_FALLBACK', freshness, failure);
+  if (local) return gatewayResult('jolpica', path, local, 'stale', 'STALE', freshness, failure);
+  if (snap) return gatewayResult('jolpica', path, snap, snap.source, snap.status, freshness, failure);
+  if (empty) return gatewayResult('jolpica', path, { data: empty, ts: null }, 'network', 'EMPTY', 'delayed');
+  throw failure || new DataRequestError('Данные недоступны');
 }
 
 const OPENF1_API = 'https://api.openf1.org/v1';
 const OPENF1_FIRST_SEASON = 2023;
 
-let _openF1Chain = Promise.resolve();
-function openF1Fetch(path) {
-  const run = async () => {
-    for (let attempt = 0; attempt < 3; attempt++) {
-      const res = await withTimeout(signal => fetch(`${OPENF1_API}/${path}`, { signal, headers: { Accept: 'application/json' } }), 10000);
-      if (res.status === 404) return [];
-      if (res.status === 429 && attempt < 2) {
-        const ra = parseFloat(res.headers?.get?.('Retry-After'));
-        const waitMs = Number.isFinite(ra) && ra >= 0 ? Math.min(3000, ra * 1000) : (800 * (attempt + 1));
-        await new Promise(r => setTimeout(r, waitMs));
-        continue;
-      }
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      return safeReadJson(res);
-    }
-  };
-  const task = _openF1Chain.then(run);
-  _openF1Chain = task.catch(() => {}).then(() => new Promise(r => setTimeout(r, 380)));
-  return task;
+function validateOpenF1(path, rows) {
+  const endpoint = path.split('?')[0];
+  const fields = {
+    sessions: ['session_key'], meetings: ['meeting_key'], drivers: ['driver_number', 'name_acronym'],
+    stints: ['driver_number', 'lap_start'], pit: ['driver_number', 'lap_number'],
+    laps: ['driver_number', 'lap_number'], race_control: ['category', 'message'],
+    position: ['driver_number', 'date', 'position'], intervals: ['driver_number', 'date'],
+    weather: ['date'], car_data: ['date', 'speed'], location: ['date', 'x', 'y'],
+    overtakes: ['date'], session_result: ['driver_number']
+  }[endpoint] || [];
+  const session = /[?&]session_key=(\d+)/.exec(path)?.[1];
+  return Array.isArray(rows) && rows.every(row => row && !Array.isArray(row) && typeof row === 'object' &&
+    fields.every(key => row[key] !== undefined) && (!session || row.session_key === undefined || String(row.session_key) === session));
 }
 
-const _openF1MemCache = new Map();
-const _openF1Inflight = new Map();
-const _openF1SessionCache = new Map();
-const _openF1StintsBySession = new Map();
-const _openF1RcBySession = new Map();
-
-async function openF1Get(path, slim = null, { fresh: bypass = false } = {}) {
+async function openF1GetResult(path, { fresh = false, signal = null, priority = false, background = false, season, maxAge } = {}) {
+  if (signal?.aborted) throw cancelledRequest();
   const key = `openf1/${path}`;
-  if (!bypass) {
-    const fresh = readCache(key, { allowStale: false });
-    if (fresh) return fresh.data;
-    const mem = _openF1MemCache.get(key);
-    if (mem && (Date.now() - mem.ts < CONFIG.ttl)) return mem.data;
-    if (_openF1Inflight.has(key)) return _openF1Inflight.get(key);
-  }
-  const task = (async () => {
-    try {
-      const data = await openF1Fetch(path);
-      const list = Array.isArray(data) ? (slim ? data.map(slim) : data) : [];
-      if (!bypass) {
-        _openF1MemCache.set(key, { ts: Date.now(), data: list });
-        writeCache(key, list);
+  const ttl = maxAge ?? (/^sessions\?year=/.test(path) ? 5 * 60000 : CONFIG.ttl);
+  const raw = readCache(key);
+  const local = raw?.data?.length && validateOpenF1(path, raw.data) ? raw : null;
+  if (!fresh && local && Date.now() - local.ts < ttl) return gatewayResult('openf1', path, local, 'cache', 'CACHE', navigator.onLine === false ? 'offline' : 'cached');
+  const stored = await f1IdbStore.get(key);
+  if (signal?.aborted) throw cancelledRequest();
+  const idb = stored?.data?.length && validateOpenF1(path, stored.data) ? stored : null;
+  if (!fresh && idb && Date.now() - idb.ts < ttl) return gatewayResult('openf1', path, idb, 'indexeddb', 'INDEXEDDB', navigator.onLine === false ? 'offline' : 'cached');
+  const snap = readSnapshot(key);
+  let failure;
+  try {
+    const rows = await DataGateway.network('openf1', `${OPENF1_API}/${path}`, {
+      signal, timeout: 10000, priority, background, parse: data => {
+        if (!validateOpenF1(path, data)) throw new DataRequestError('Некорректный ответ OpenF1');
+        return data;
       }
-      Health.mark('openf1', true);
-      return list;
-    } catch (err) {
-      Health.mark('openf1', false, { error: err.message });
-      if (!bypass) {
-        const stale = readCache(key, { allowStale: true }) || _openF1MemCache.get(key);
-        if (stale) return stale.data;
-      }
-      throw err;
-    } finally {
-      if (!bypass) _openF1Inflight.delete(key);
+    });
+    if (rows.length) {
+      const prior = idb && (!local || idb.ts > local.ts) ? idb : local;
+      const identity = row => [row.driver_number, row.lap_number, row.stint_number, row.date, row.date_start].join('/');
+      // A completed session's samples can grow or receive corrections. Preserve rows missing from a partial response.
+      const stablePath = !/^sessions\?|session_key=latest|^drivers\?/.test(path);
+      const previousKeys = stablePath && prior?.provider === 'openf1' ? new Set(prior.data.map(identity)) : null;
+      for (const row of previousKeys ? rows : []) previousKeys.delete(identity(row));
+      if (previousKeys?.size) throw new DataRequestError('Неполный ответ OpenF1');
+      const ts = Date.now();
+      Health.recordData('openf1', ts);
+      const metadata = endpointMetadata('openf1', path, rows, ts);
+      metadata.freshUntil = ts + ttl;
+      if (season) metadata.season = Number(season) || metadata.season;
+      writeCache(key, rows, metadata, { local: rows.length < 300 });
+      return gatewayResult('openf1', path, { data: rows, ts, ...metadata }, 'network', 'NETWORK', 'fresh');
     }
-  })();
-  if (!bypass) _openF1Inflight.set(key, task);
-  return task;
+  } catch (error) {
+    if (error.name === 'AbortError') throw error;
+    failure = error;
+  }
+  const freshness = navigator.onLine === false ? 'offline' : 'stale';
+  if (idb && (!local || idb.ts > local.ts)) return gatewayResult('openf1', path, idb, 'indexeddb', 'INDEXEDDB_FALLBACK', freshness, failure);
+  if (local) return gatewayResult('openf1', path, local, 'stale', 'STALE', freshness, failure);
+  if (snap?.data?.length && validateOpenF1(path, snap.data)) return gatewayResult('openf1', path, snap, snap.source, snap.status, freshness, failure);
+  if (failure && failure.status !== 404) throw failure;
+  return gatewayResult('openf1', path, { data: [], ts: null }, 'network', 'EMPTY', 'delayed', failure);
+}
+
+async function openF1Get(path, slim = null, options = {}) {
+  const { data } = await openF1GetResult(path, options);
+  return slim ? data.map(slim) : data;
+}
+
+function openF1SessionNames(key) {
+  const names = {
+    FirstPractice: ['Practice 1'], SecondPractice: ['Practice 2'], ThirdPractice: ['Practice 3'],
+    SprintQualifying: ['Sprint Qualifying', 'Sprint Shootout'], SprintShootout: ['Sprint Shootout', 'Sprint Qualifying']
+  };
+  return names[key] || [key];
+}
+
+function matchOpenF1Session(rows, season, race, sessionName, additionalStart) {
+  const schedule = sessionName === 'Race' ? race : race?.[sessionName] ||
+    (sessionName === 'Sprint Qualifying' ? race?.SprintQualifying || race?.SprintShootout : null);
+  const day = schedule?.date;
+  const start = additionalStart ?? (schedule?.time ? Date.parse(`${day}T${schedule.time}`) : NaN);
+  const names = openF1SessionNames(sessionName);
+  const matches = rows.filter(row => {
+    if (row.is_cancelled || (!Number.isInteger(Number(row.session_key)) || Number(row.session_key) <= 0) || (row.year && Number(row.year) !== Number(season))) return false;
+    if (row.session_name && !names.includes(row.session_name)) return false;
+    if (Number.isFinite(start)) return Math.abs(Date.parse(row.date_start) - start) <= 90 * 60000;
+    return day && String(row.date_start || '').slice(0, 10) === day;
+  });
+  if (matches.length < 2) return matches[0] || null;
+  return Number.isFinite(start) ? matches.sort((a, b) => Math.abs(Date.parse(a.date_start) - start) - Math.abs(Date.parse(b.date_start) - start))[0] : null;
+}
+
+async function findOpenF1Session(season, race, sessionName = 'Race', options = {}) {
+  if (Number(season) < OPENF1_FIRST_SEASON || !race) return null;
+  const names = openF1SessionNames(sessionName);
+  const path = `sessions?year=${Number(season)}${names.length === 1 ? `&session_name=${encodeURIComponent(names[0])}` : ''}`;
+  const rows = await openF1Get(path, null, options);
+  return matchOpenF1Session(rows, season, race, sessionName, options.start);
 }
 
 
@@ -1840,7 +1803,9 @@ function readTeams(data) { return data?.MRData?.StandingsTable?.StandingsLists?.
 
 function apiSource(result) {
   if (!result) return;
-  if (result.source === 'network') {
+  if (result.status === 'EMPTY') {
+    setStatus('delayed', 'ДАННЫЕ ЕЩЁ НЕ ОПУБЛИКОВАНЫ');
+  } else if (result.source === 'network') {
     setStatus('updated', 'ОБНОВЛЕНО');
     const el = $('#syncTime');
     if (el) el.textContent = `Синхронизация: ${fmtDate(result.ts)}`;
@@ -1916,7 +1881,9 @@ async function loadSeasonBundle(season = state.season, { force = false, signal =
   racesArr.error = rRes.status === 'rejected' ? rRes.reason?.message : (r?.error?.message || null);
 
   const fulfilled = [s, c, r].filter(Boolean);
-  if (fulfilled.length > 0 && fulfilled.some(x => x.source === 'snapshot' && x.error)) {
+  if (fulfilled.some(item => item.status === 'EMPTY')) {
+    setStatus('delayed', 'ДАННЫЕ ЕЩЁ НЕ ОПУБЛИКОВАНЫ');
+  } else if (fulfilled.length > 0 && fulfilled.some(x => x.source === 'snapshot' && x.error)) {
     const snap = getEmbeddedSnapshot();
     const snapDate = snap?._metadata?.generatedAt ? fmtDate(new Date(snap._metadata.generatedAt).getTime()) : '2026-10-13';
     setStatus('snapshot', `ВСТРОЕННЫЙ СНЭПШОТ (СЕТЬ НЕДОСТУПНА) от ${snapDate}`);
@@ -1942,7 +1909,11 @@ async function loadSeasonBundle(season = state.season, { force = false, signal =
 
   return {
     season,
-    editions: { drivers: standingsEdition(s?.data, s?.source), teams: standingsEdition(c?.data, c?.source) },
+    editions: {
+      drivers: standingsEdition(s?.data, s?.source, s?.lastSuccessAt ?? s?.ts),
+      teams: standingsEdition(c?.data, c?.source, c?.lastSuccessAt ?? c?.ts),
+      races: dataEdition(r)
+    },
     drivers: driversArr,
     teams: teamsArr,
     races: racesArr
@@ -1971,7 +1942,7 @@ const NavMotion = {
   },
 
   update(animated = true) {
-    const active = this.container?.querySelector('[data-tab].active');
+    const active = this.container?.querySelector('[data-tab].active, #desktopMore.active');
     if (!active || !this.indicator) return;
 
     const left = active.offsetLeft;
@@ -2253,9 +2224,29 @@ function renderTeamTable(list, season = state.season, limit = 12) {
   </table>`;
 }
 
-function standingsEdition(data, source) {
+function dataEdition(result) {
+  return { source: result?.source, status: result?.status, ts: result?.lastSuccessAt ?? result?.ts };
+}
+
+function showDataEdition(element, edition, prefix = '', fromCache = false) {
+  if (!element) return;
+  const timestamp = Number(edition?.ts);
+  const knownTime = Number.isFinite(timestamp) && timestamp > 0;
+  const fresh = edition?.source === 'network' && !fromCache && edition.status !== 'EMPTY';
+  const time = knownTime ? new Date(timestamp).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' }) : '';
+  let label = '';
+  if (edition?.status === 'EMPTY') label = 'Данные ещё не опубликованы';
+  else if (fresh && time) label = 'Обновлено в ' + time;
+  else if (edition?.source && !['none', 'error'].includes(edition.source)) {
+    label = 'Сохранённые данные' + (time ? ' · ' + time : '');
+  }
+  element.textContent = [prefix, label].filter(Boolean).join(' · ');
+  element.title = knownTime ? 'Последнее успешное обновление: ' + fmtDate(timestamp) : '';
+}
+
+function standingsEdition(data, source, ts) {
   const list = data?.MRData?.StandingsTable?.StandingsLists?.[0];
-  return { round: Number(list?.round) || 0, source };
+  return { round: Number(list?.round) || 0, source, ts };
 }
 
 function showStandingsDates(page, bundle, fromCache = false) {
@@ -2263,9 +2254,8 @@ function showStandingsDates(page, bundle, fromCache = false) {
     const el = document.querySelector(`[data-asof="${page}-${kind}"]`);
     const edition = bundle?.editions?.[kind];
     const race = edition?.round && bundle.races?.find(r => Number(r.round) === edition.round);
-    const after = race?.raceName ? `После ${ruGP(race.raceName)}` : edition?.round ? `После этапа ${edition.round}` : 'Этап не указан';
-    const saved = fromCache || ['snapshot', 'stale', 'cache', 'indexeddb'].includes(edition?.source);
-    el.textContent = bundle?.[kind]?.length ? after + (saved ? ' · сохранённые данные' : '') : '';
+    const after = race?.raceName ? `После ${ruGP(race.raceName)}` : edition?.round ? `После этапа ${edition.round}` : '';
+    showDataEdition(el, edition, bundle?.[kind]?.length ? after : '', fromCache);
   }
 }
 
@@ -2274,6 +2264,8 @@ function syncHomeSpoilers() {
   const enabled = safeStorage.get('f1tl:spoilerFree') === '1';
   $('#spoilerFree').checked = enabled;
   document.documentElement.classList.toggle('mask-home', enabled && (race === undefined || Boolean(race && !Watch.has(race))));
+  FeatureScreens.setSpoilers(enabled);
+  if (document.documentElement.classList.contains('mask-home')) Live.controller?.abort();
 }
 
 function rSeasonOf(r, fallback) { return Number(r?.season || fallback); }
@@ -2286,6 +2278,7 @@ function renderLastRace(races) {
   });
   const r = done.at(-1);
   const root = $('#lastRace');
+  showDataEdition($('#lastRaceEdition'), null);
   const key = r ? `${rSeasonOf(r, currentSeason)}-${r.round}` : '';
   if (root.dataset.watchKey !== key) {
     $('#raceChangesCard').hidden = true;
@@ -2317,9 +2310,15 @@ function renderLastRace(races) {
   (async () => {
     try {
       const path = `${rSeason}/${r.round}/results.json`;
-      const res = readSnapshot(path) || await request(path);
-      const results = readRaces(res.data)[0]?.Results || [];
-      if (box.isConnected) box.innerHTML = racePodiumHtml(results) || '<p class="subtle">Данных о подиуме пока нет.</p>';
+      const paint = res => {
+        if (!box.isConnected) return;
+        const results = readRaces(res?.data)[0]?.Results || [];
+        box.innerHTML = racePodiumHtml(results) || '<p class="subtle">Данных о подиуме пока нет.</p>';
+        showDataEdition($('#lastRaceEdition'), dataEdition(res));
+      };
+      const saved = readSnapshot(path);
+      if (saved) paint(saved);
+      if (!saved && state.tab === 'home') paint(await request(path, { background: true }));
     } catch {
       if (box.isConnected) box.textContent = 'Не удалось загрузить подиум.';
     }
@@ -2392,6 +2391,8 @@ function nextRace(races) {
 
 function renderNext(races) {
   const n = nextRace(races);
+  const finished = !n && races.length > 0 && races.every(isRaceCompleted);
+  $('#home').classList.toggle('season-finished', finished);
   renderWeekend(n, races);
   if (!n) {
     GhostLap.stop($('#nextTrack'));
@@ -2400,9 +2401,12 @@ function renderNext(races) {
     if (!races?.length) {
       $('#nextName').textContent = 'НЕТ ДАННЫХ';
       $('#nextMeta').textContent = 'Данные расписания календаря временно недоступны.';
-    } else {
+    } else if (finished) {
       $('#nextName').textContent = 'Сезон завершён';
-      $('#nextMeta').textContent = 'Все этапы календаря состоялись. Выберите архивный сезон.';
+      $('#nextMeta').textContent = '';
+    } else {
+      $('#nextName').textContent = 'Заключительный этап';
+      $('#nextMeta').textContent = 'Итоги появятся после публикации результатов.';
     }
     $('#cdDays').textContent = '--';
     $('#cdHours').textContent = '--';
@@ -3498,7 +3502,11 @@ async function loadHome({ force = false, signal = null } = {}) {
     if (snapS?.data && snapC?.data && snapR?.data) {
       cb = {
         season: state.season,
-        editions: { drivers: standingsEdition(snapS.data, 'snapshot'), teams: standingsEdition(snapC.data, 'snapshot') },
+        editions: {
+          drivers: standingsEdition(snapS.data, 'snapshot', snapS.ts),
+          teams: standingsEdition(snapC.data, 'snapshot', snapC.ts),
+          races: dataEdition(snapR)
+        },
         drivers: readDrivers(snapS.data),
         teams: readTeams(snapC.data),
         races: readRaces(snapR.data)
@@ -3511,6 +3519,8 @@ async function loadHome({ force = false, signal = null } = {}) {
     state.pageData.home = { season: state.season, b: cb };
     setHeroTitle(state.season);
     showStandingsDates('home', cb, true);
+    showDataEdition($('#nextEdition'), cb.editions?.races, '', true);
+    showDataEdition($('#heroEdition'), cb.editions?.drivers, '', true);
     renderHeroSummary(cb);
     renderHeroFight(cb);
     if (cb.races?.length) {
@@ -3535,8 +3545,10 @@ async function loadHome({ force = false, signal = null } = {}) {
     $('#homeTeams').innerHTML = renderTeamTable(b.teams, state.season, 5);
     PosMoves.decorateAll(state.season);
     showStandingsDates('home', b);
+    showDataEdition($('#nextEdition'), b.editions?.races);
+    showDataEdition($('#heroEdition'), b.editions?.drivers);
     renderLastRace(b.races);
-    RaceChanges.render(state.season);
+    if (state.tab === 'home') RaceChanges.render(state.season);
     renderNext(b.races);
     renderHeroSummary({ ...b, season: state.season });
     renderHeroFight({ ...b, season: state.season });
@@ -3553,6 +3565,8 @@ async function loadHome({ force = false, signal = null } = {}) {
       const snapDate = snap?._metadata?.generatedAt ? fmtDate(new Date(snap._metadata.generatedAt).getTime()) : '2026-10-13';
       setStatus('snapshot', `ВСТРОЕННЫЙ СНЭПШОТ (СЕТЬ НЕДОСТУПНА) от ${snapDate}`);
       toast('Сеть недоступна. Отображены данные встроенного снэпшота.');
+    } else if ([b.drivers, b.teams, b.races].some(rows => rows?.status === 'EMPTY')) {
+      setStatus('delayed', 'ДАННЫЕ ЕЩЁ НЕ ОПУБЛИКОВАНЫ');
     } else if ([b.drivers, b.teams, b.races].every(rows => rows?.source === 'network')) {
       setStatus('updated', 'ОБНОВЛЕНО');
       const el = $('#syncTime');
@@ -4197,6 +4211,10 @@ const SeasonMap = {
 };
 
 const WeekendWeather = {
+  valid(data) {
+    const daily = data?.daily;
+    return [daily?.weather_code?.[0], daily?.temperature_2m_max?.[0], daily?.temperature_2m_min?.[0]].every(Number.isFinite);
+  },
   group(code) {
     if (code === 0) return 'sun';
     if (code <= 2) return 'partly';
@@ -4222,7 +4240,7 @@ const WeekendWeather = {
     }[group] || cloud;
     return `<svg class="wx wx-play" viewBox="0 0 26 26" aria-hidden="true">${body}</svg>`;
   },
-  paint(el, d) {
+  paint(el, d, savedAt = null) {
     if (!el) return;
     const i = 0;
     const code = d?.daily?.weather_code?.[i];
@@ -4235,27 +4253,48 @@ const WeekendWeather = {
     if (rain !== undefined && rain !== null) parts.push(`дождь ${Math.round(rain)}%`);
     if (wind !== undefined && wind !== null) parts.push(`ветер ${Math.round(wind)} км/ч`);
     el.innerHTML = `${this.icon(g)}<span>${esc(this.LABEL[g])}<small> · ${esc(parts.join(' · '))}</small></span>`;
-    el.title = 'Прогноз на день гонки · Open-Meteo';
+    el.title = savedAt ? `Сохранённый прогноз Open-Meteo, получен ${new Date(savedAt).toLocaleString('ru-RU')}` : 'Прогноз на день гонки · Open-Meteo';
     el.hidden = false;
   },
   async load(race) {
     const el = $('#nextWeather');
-    if (!el || !race?.date) { if (el) el.hidden = true; return; }
+    if (!el || !race?.date) { this.controller?.abort(); if (el) el.hidden = true; return; }
     const loc = race.Circuit?.Location;
     const days = (Date.parse(race.date) - Date.now()) / 86400000;
-    if (!loc || !Number.isFinite(Number(loc.lat)) || days > 15 || days < -1 || navigator.webdriver) { el.hidden = true; return; }
-    const key = `f1tl:wx:${race.date}:${loc.lat},${loc.long}`;
-    let data = null;
-    try { const c = JSON.parse(safeStorage.get(key) || 'null'); if (c && Date.now() - c.ts < 30 * 60 * 1000) data = c.data; } catch {}
-    if (!data) {
-      try {
-        const url = `https://api.open-meteo.com/v1/forecast?latitude=${loc.lat}&longitude=${loc.long}&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,wind_speed_10m_max&start_date=${race.date}&end_date=${race.date}&timezone=auto`;
-        const ctrl = new AbortController(); const t = setTimeout(() => ctrl.abort(), 5000);
-        const res = await fetch(url, { signal: ctrl.signal }); clearTimeout(t);
-        if (res.ok) { data = await res.json(); try { safeStorage.set(key, JSON.stringify({ ts: Date.now(), data })); } catch {} }
-      } catch { /* no forecast: the chip stays hidden */ }
+    if (!loc || !Number.isFinite(Number(loc.lat)) || !Number.isFinite(Number(loc.long)) ||
+      days > 15 || days < -1 || navigator.webdriver) {
+      this.controller?.abort();
+      el.hidden = true;
+      return;
     }
-    if (el.isConnected) this.paint(el, data);
+    const key = `wx:${race.date}:${loc.lat},${loc.long}`;
+    if (this.key === key && this.controller && !this.controller.signal.aborted) return;
+    this.controller?.abort();
+    this.key = key;
+    let saved = readCache(key);
+    if (!saved) {
+      try { saved = JSON.parse(safeStorage.get(`f1tl:${key}`) || 'null'); } catch {}
+    }
+    const usable = saved && this.valid(saved.data) && Date.now() - saved.ts < 12 * 3600000;
+    if (usable && Date.now() - saved.ts < 30 * 60000) {
+      this.paint(el, saved.data, saved.ts);
+      return;
+    }
+    const controller = new AbortController();
+    this.controller = controller;
+    try {
+      const url = `https://api.open-meteo.com/v1/forecast?latitude=${loc.lat}&longitude=${loc.long}&daily=weather_code,temperature_2m_max,temperature_2m_min,precipitation_probability_max,wind_speed_10m_max&start_date=${race.date}&end_date=${race.date}&timezone=auto`;
+      const data = await DataGateway.network('meteo', url, { timeout: 5000, signal: controller.signal, background: true, retries: 0 });
+      if (!this.valid(data)) throw new DataRequestError('Прогноз ещё не опубликован');
+      const ts = Date.now();
+      Health.recordData('meteo', ts);
+      writeCache(key, data, { provider: 'meteo', receivedAt: ts, lastSuccessAt: ts });
+      if (el.isConnected && this.key === key) this.paint(el, data);
+    } catch (error) {
+      if (!controller.signal.aborted && el.isConnected && this.key === key) this.paint(el, usable ? saved.data : null, saved?.ts);
+    } finally {
+      if (this.controller === controller) this.controller = null;
+    }
   }
 };
 
@@ -4719,26 +4758,35 @@ function renderHeroSummary(b) {
   const races = b.races || [];
   const done = races.filter(r => isRaceCompleted({ ...r, season: r.season || b.season })).length;
   const [p1, p2] = b.drivers;
-  const gap = p2 ? Number(p1.points) - Number(p2.points) : 0;
+  const gap = p2 && [p1.points, p2.points].every(value => value != null && String(value).trim() !== '')
+    ? Number(p1.points) - Number(p2.points) : NaN;
   const left = races.length - done;
   const maxLeft = left * 25 + races.slice(done).filter(r => r.Sprint).length * 8;
-  const champion = done === races.length && races.length > 0;
+  const finished = done === races.length && races.length > 0;
+  const finalRound = Math.max(0, ...races.map(r => Number(r.round) || 0));
+  const final = finished && finalRound > 0 && b.editions?.drivers?.round >= finalRound;
   const team = b.teams?.[0];
   const gapBox = $('#heroGap');
   if (gapBox) {
-    const nextGapHtml = !champion && p2 && Number.isFinite(gap)
-      ? `<b data-val="${gap}">+${fmtNum(gap)}</b><span>очк. отрыв лидера<small>${esc(p1.Driver.familyName)} над ${esc(p2.Driver.familyName)}</small></span>`
+    const gapLabel = final ? 'очк. итоговый отрыв' : 'очк. отрыв лидера';
+    const nextGapHtml = (!finished || final) && Number.isFinite(gap)
+      ? `<b data-val="${gap}">+${fmtNum(gap)}</b><span>${gapLabel}<small>${esc(p1.Driver.familyName)} над ${esc(p2.Driver.familyName)}</small></span>`
       : '';
     if (gapBox.dataset.shown !== String(gap) || gapBox.innerHTML !== nextGapHtml) {
       gapBox.innerHTML = nextGapHtml;
       if (gapBox.firstElementChild && gapBox.dataset.shown !== String(gap)) {
         gapBox.dataset.shown = String(gap);
-        animateCount(gapBox.querySelector('b'), gap, '+');
+        if (!final) animateCount(gapBox.querySelector('b'), gap, '+');
       }
     }
   }
-  const nextCopy = champion
-    ? `Чемпион мира ${b.season}: <b>${esc(driverName(p1.Driver))}</b> (${fmtNum(p1.points)} очк.). Кубок конструкторов: <b>${esc(team?.Constructor?.name || 'нет данных')}</b>.`
+  const nextCopy = finished
+    ? [
+        !final ? 'Итоговый зачёт пилотов ещё недоступен.' : '',
+        final && team && b.editions?.teams?.round >= finalRound
+          ? `Кубок конструкторов: <b>${esc(team.Constructor?.name)}</b>.`
+          : 'Итоговый зачёт конструкторов ещё недоступен.'
+      ].filter(Boolean).join(' ')
     : `Позади <b>${done}</b> из ${races.length} ${ruPlural(races.length, ['этапа', 'этапов', 'этапов'])}${left ? `, в розыгрыше ещё до ${maxLeft} ${ruPlural(maxLeft, ['очка', 'очков', 'очков'])}` : ''}${team ? ` · Кубок конструкторов: <b>${esc(team.Constructor?.name || '')}</b>` : ''}`;
   const norm = str => String(str || '').replace(/\s+/g, ' ').trim();
   if (norm(el.innerHTML) !== norm(nextCopy)) {
@@ -4820,7 +4868,7 @@ const MoreSheet = {
   set(open) {
     const el = this.el();
     if (!el || el.classList.contains('open') === open) return;
-    const trigger = $('#bottomMore');
+    const trigger = this.trigger;
     const box = el.querySelector('.more-sheet-box');
     if (!open && el.contains(document.activeElement)) trigger?.focus({ preventScroll: true });
     el.classList.toggle('open', open);
@@ -4830,7 +4878,10 @@ const MoreSheet = {
     if (box) box.style.transform = '';
     if (open) box?.querySelector('a[href]')?.focus({ preventScroll: true });
   },
-  toggle() { this.set(!this.el()?.classList.contains('open')); },
+  toggle(trigger) {
+    this.trigger = trigger;
+    this.set(!this.el()?.classList.contains('open'));
+  },
   close() { this.set(false); },
   init() {
     const el = this.el(), box = el?.querySelector('.more-sheet-box');
@@ -4868,6 +4919,170 @@ const LazyMod = {
   }
 };
 
+
+const FeatureScreens = {
+  moduleNames: { analytics: 'F1Analytics', 'on-this-day': 'F1Analytics', product: 'F1Product' },
+  jobs: new Map(),
+  styles: new Set(),
+  load(kind) {
+    const name = this.moduleNames[kind];
+    const existing = this.jobs.get(kind);
+    if (existing) return existing;
+    const asset = SITE?.features?.[kind];
+    if (!asset?.script) return Promise.resolve(window[name]);
+    const job = new Promise((resolve, reject) => {
+      const script = document.createElement('script');
+      script.src = SITE.base + asset.script;
+      script.onload = () => resolve(window[name]);
+      script.onerror = () => {
+        script.remove();
+        this.jobs.delete(kind);
+        reject(new Error('Не удалось загрузить раздел'));
+      };
+      if (asset.css && !this.styles.has(asset.css)) {
+        const link = document.createElement('link');
+        link.rel = 'stylesheet';
+        link.href = SITE.base + asset.css;
+        this.styles.add(asset.css);
+        link.onerror = () => {
+          this.styles.delete(asset.css);
+          link.remove();
+        };
+        document.head.append(link);
+      }
+      document.head.append(script);
+    });
+    this.jobs.set(kind, job);
+    return job;
+  },
+  showRetry(root, retry) {
+    const message = document.createElement('p');
+    message.className = 'subtle';
+    message.textContent = 'Раздел временно недоступен.';
+    const button = document.createElement('button');
+    button.type = 'button';
+    button.className = 'btn secondary sm';
+    button.textContent = 'Повторить';
+    button.addEventListener('click', retry, { once: true });
+    root.replaceChildren(message, button);
+  },
+  async mount(root, kind, method, options) {
+    if (!root || options.signal?.aborted) return;
+    if (!root.firstChild) {
+      const loading = document.createElement('p');
+      loading.className = 'subtle';
+      loading.textContent = 'Загрузка…';
+      root.append(loading);
+    }
+    try {
+      const module = await this.load(kind);
+      if (!options.signal?.aborted) await module[method](root, options);
+    } catch (error) {
+      if (!options.signal?.aborted) this.showRetry(root, () => this.mount(root, kind, method, options));
+    }
+  },
+  async mountBattle(root, ctx, aId, bId, roundsA, roundsB, active) {
+    try {
+      const analytics = await this.load('analytics');
+      if (active()) {
+        analytics.battle(root, { season: ctx.season, aId, bId, roundsA, roundsB });
+        root.dataset.comparePair = [ctx.season, aId, bId].join('/');
+      }
+    } catch (error) {
+      if (active()) this.showRetry(root, () => this.mountBattle(root, ctx, aId, bId, roundsA, roundsB, active));
+    }
+  },
+  enter(tab, signal) {
+    if (tab === 'home') this.observeHome();
+    if (tab === 'my') void this.mount($('#predictionsHost'), 'product', 'predictions', { signal });
+    if (tab === 'history') void this.mount($('#historyOnThisDay'), 'on-this-day', 'onThisDay', { full: true, signal });
+    if (tab === 'strategy') {
+      void ChartLib.load();
+      void this.mount($('#strategyHost'), 'analytics', 'strategy', { signal });
+    }
+    if (tab === 'news') this.paintNews(signal);
+  },
+  paintNews(signal) {
+    const root = $('#newsHost');
+    if (!root) return;
+    this.newsController?.abort();
+    if (safeStorage.get('f1tl:spoilerFree') === '1') {
+      const message = document.createElement('p');
+      message.className = 'empty';
+      message.textContent = 'Лента скрыта в режиме без спойлеров. Настройку можно изменить в «Обзоре».';
+      root.replaceChildren(message);
+      return;
+    }
+    const controller = new AbortController();
+    this.newsController = controller;
+    if (signal?.aborted) controller.abort();
+    signal?.addEventListener('abort', () => controller.abort(), { once: true, signal: controller.signal });
+    void this.mount(root, 'product', 'news', { full: true, signal: controller.signal });
+  },
+  setSpoilers(enabled) {
+    const block = $('#homeNewsBlock');
+    if (block) block.hidden = enabled;
+    if (enabled) {
+      this.homeNewsController?.abort();
+      this.homeNewsController = null;
+      $('#homeNews')?.replaceChildren();
+    }
+    if (this.spoilers !== enabled && state.tab === 'news') this.paintNews(_currentTabAbortController?.signal);
+    this.spoilers = enabled;
+    if (state.tab === 'home') this.observeHome();
+  },
+  observeHome() {
+    if (!this.observer) return;
+    const history = $('#homeOnThisDay');
+    if (history && !this.homeHistoryController) this.observer.observe(history.parentElement);
+    const news = $('#homeNewsBlock');
+    if (news && !news.hidden && !this.homeNewsController) this.observer.observe(news);
+  },
+  leaveHome() {
+    this.observer?.disconnect();
+    this.homeHistoryController?.abort();
+    this.homeNewsController?.abort();
+    this.homeHistoryController = this.homeNewsController = null;
+  },
+  init() {
+    document.addEventListener('click', async event => {
+      const link = event.target.closest?.('[data-feature-link]');
+      if (!link || event.metaKey || event.ctrlKey || event.shiftKey || event.altKey || event.button) return;
+      event.preventDefault();
+      const tab = link.dataset.featureLink;
+      await switchTab(tab);
+      if (state.tab === tab && link.hasAttribute('data-prediction-link')) {
+        $('#predictionPanel')?.scrollIntoView({ block: 'start' });
+        $('#predictionPanel')?.focus({ preventScroll: true });
+      }
+    });
+    this.observer = new IntersectionObserver(entries => {
+      if (state.tab !== 'home' || document.hidden) return;
+      for (const entry of entries) {
+        if (!entry.isIntersecting || entry.target.hidden) continue;
+        this.observer.unobserve(entry.target);
+        const controller = new AbortController();
+        const signal = controller.signal;
+        if (entry.target.id === 'homeNewsBlock') {
+          this.homeNewsController = controller;
+          void this.mount($('#homeNews'), 'product', 'news', { full: false, signal });
+        } else {
+          this.homeHistoryController = controller;
+          void this.mount($('#homeOnThisDay'), 'on-this-day', 'onThisDay', { full: false, signal });
+        }
+      }
+    });
+    window.addEventListener('storage', event => {
+      if (event.key === 'f1tl:spoilerFree' || event.key === null) syncHomeSpoilers();
+    });
+    document.addEventListener('visibilitychange', () => {
+      if (state.tab !== 'home') return;
+      if (document.hidden) this.leaveHome();
+      else this.observeHome();
+    });
+    this.observeHome();
+  }
+};
 
 // Длинные вкладки: кнопка «Наверх» после двух экранов прокрутки; повторное нажатие на открытую вкладку внизу тоже ведёт наверх
 const ToTop = {
@@ -5174,12 +5389,14 @@ const ChampionHall = {
     const races = b?.races || [], drivers = b?.drivers || [];
     if (drivers.length < 2 || !races.length) return null;
     const done = races.filter(r => isRaceCompleted({ ...r, season: r.season || b.season })).length;
-    const left = races.slice(done);
+    const round = Number(b.editions?.drivers?.round) || 0;
+    const left = races.filter(race => !(Number(race.round) <= round));
     const maxLeft = left.length * 25 + left.filter(r => r.Sprint).length * 8;
     const [p1, p2] = drivers;
+    if ([p1.points, p2.points].some(value => value == null || String(value).trim() === '')) return null;
     const gap = Number(p1.points) - Number(p2.points);
-    const final = done === races.length;
-    if (!Number.isFinite(gap) || (!final && !(gap > maxLeft))) return null;
+    const final = done === races.length && left.length === 0;
+    if (!round || !Number.isFinite(gap) || (!final && !(gap > maxLeft))) return null;
     return { season: Number(b.season), final, row: p1, gap, done, total: races.length };
   },
   // podiums and poles only when every finished round is known; otherwise they are left out rather than undercounted
@@ -5321,7 +5538,7 @@ const ChampionHall = {
   current() {
     const st = state.standings;
     if (!st?.drivers?.length) return null;
-    return this.decide({ season: st.season || state.season, drivers: st.drivers, races: st.races || state.calendar || [] });
+    return this.decide({ ...st, season: st.season || state.season, races: st.races || state.calendar || [] });
   },
   // titles of a driver: champions.json, plus the current season when the data has settled it
   allTitles(driverId) {
@@ -5338,17 +5555,25 @@ const ChampionHall = {
 };
 
 // race results of finished rounds that the snapshot does not hold yet, fetched once per round: { 'season/round': Results[] }
-const TitleFightLive = { got: {}, pending: new Set() };
+const TitleFightLive = { got: {}, editions: {}, pending: new Set(), retryAt: new Map() };
 
 function renderTitleFight(box, b, { n = 3, H = 120, interactive = false } = {}) {
   if (!box) return;
   const top = (b?.drivers || []).slice(0, n);
-  const eps = getEmbeddedSnapshot()?.endpoints || {};
+  const snapshot = getEmbeddedSnapshot();
+  const eps = snapshot?.endpoints || {};
   const rx = new RegExp(`^${Number(b?.season)}/(\\d+)/results\\.json$`);
   const fromSnap = Object.keys(eps).map(k => (k.match(rx) || [])[1]).filter(Boolean).map(Number);
   const fromLive = Object.keys(TitleFightLive.got).filter(k => k.startsWith(`${Number(b?.season)}/`)).map(k => Number(k.split('/')[1]));
   const rounds = [...new Set([...fromSnap, ...fromLive])].sort((x, y) => x - y)
     .map(r => ({ r, res: TitleFightLive.got[`${Number(b.season)}/${r}`] || readRaces(eps[`${b.season}/${r}/results.json`])[0]?.Results || [] })).filter(x => x.res.length);
+  if (box.id === 'heroFight') {
+    const editions = rounds.map(({ r }) => TitleFightLive.editions[`${b.season}/${r}`] ||
+      { source: 'snapshot', ts: Date.parse(snapshot?._metadata?.generatedAt) });
+    const times = editions.map(item => item.ts).filter(ts => Number.isFinite(ts) && ts > 0);
+    const source = editions.every(item => item.source === 'network') ? 'network' : 'snapshot';
+    showDataEdition($('#fightEdition'), rounds.length >= 2 ? { source, ts: times.length ? Math.min(...times) : null } : null);
+  }
   if (top.length < 2 || rounds.length < 2) {
     const html = `<div class="hf-head"><span class="eyebrow">Борьба за титул</span></div><p class="hf-none">Нет данных по этапам${b?.season ? ` сезона ${esc(b.season)}` : ''}: результаты гонок по этапам встроены с 2016 года.</p>`;
     if (box.innerHTML !== html) { box.innerHTML = html; box.dataset.sig = ''; }
@@ -5367,23 +5592,27 @@ function renderTitleFight(box, b, { n = 3, H = 120, interactive = false } = {}) 
   const done = races.filter(r => isRaceCompleted({ ...r, season: r.season || b?.season || state.season })).length;
   const lastRound = rounds[rounds.length - 1]?.r;
   // finished rounds missing from the chart: ask Jolpica for them (live season only) and redraw when they arrive
-  if (done > rounds.length && Number(b?.season) === Number(CURRENT_SEASON) && navigator.onLine !== false) {
+  const screen = box.id === 'heroFight' ? 'home' : 'standings';
+  if (done > rounds.length && Number(b?.season) === Number(CURRENT_SEASON) &&
+      state.tab === screen && !document.hidden && navigator.onLine !== false) {
     const have = new Set(rounds.map(x => x.r));
-    const missing = [];
-    for (let r = 1; r <= done; r++) if (!have.has(r) && !TitleFightLive.pending.has(`${b.season}/${r}`)) missing.push(r);
-    missing.forEach(r => {
+    const now = Date.now();
+    for (let r = 1; r <= done; r++) {
       const key = `${Number(b.season)}/${r}`;
+      if (have.has(r) || TitleFightLive.pending.has(key) || (TitleFightLive.retryAt.get(key) || 0) > now) continue;
       TitleFightLive.pending.add(key);
-      request(`${b.season}/${r}/results.json`).then(res => {
+      TitleFightLive.retryAt.set(key, now + 5 * 60_000);
+      request(`${b.season}/${r}/results.json`, { background: true, signal: _currentTabAbortController?.signal }).then(res => {
         const list = readRaces(res?.data)[0]?.Results || [];
         if (!list.length) return;
         TitleFightLive.got[key] = list;
-        if (box.isConnected) { box.dataset.sig = ''; renderTitleFight(box, b, { n, H, interactive }); }
-      }).catch(() => {});
-    });
+        TitleFightLive.editions[key] = dataEdition(res);
+        if (box.isConnected && state.tab === screen) { box.dataset.sig = ''; renderTitleFight(box, b, { n, H, interactive }); }
+      }).catch(() => {}).finally(() => TitleFightLive.pending.delete(key));
+    }
   }
   const note = (done > rounds.length && lastRound)
-    ? `очки за гонки, без спринтов · этапы 1–${lastRound}, результаты ${done}-го этапа ещё загружаются`
+    ? `очки за гонки, без спринтов · данные по ${lastRound}-й этап`
     : 'очки за гонки по этапам, без спринтов';
   const sig = `${b?.season}:${n}:${rounds.length}:${done}:${series.map(x => `${x.name}=${x.total}`).join(',')}`;
   if (box.dataset.sig === sig) return;
@@ -5446,8 +5675,11 @@ async function loadCalendarPage({ signal = null, force = false } = {}) {
   const active = () => !signal?.aborted && loadId === state.calendarLoadId && Number($('#calendarSeason').value) === season;
   const path = `${season}.json`;
   const previous = state.pageData.calendar;
-  const initialRaces = previous?.season === season ? previous.b.races :
-    readRaces(readCache(path, { allowStale: true })?.data || readSnapshot(path)?.data);
+  const stored = readCache(path, { allowStale: true });
+  const saved = stored ? { ...stored, source: 'cache' } : readSnapshot(path);
+  const initialRaces = previous?.season === season ? previous.b.races : readRaces(saved?.data);
+  showDataEdition($('#calendarEdition'), initialRaces.length
+    ? (previous?.season === season ? previous.b.editions?.races : dataEdition(saved)) : null, '', true);
   let signature;
   if (initialRaces.length) {
     renderCalendar(initialRaces);
@@ -5460,10 +5692,12 @@ async function loadCalendarPage({ signal = null, force = false } = {}) {
     $('#calendarList').innerHTML = Skeletons.cards(6);
   }
   try {
-    const { data } = await request(path, { signal, force });
+    const result = await request(path, { signal, force });
     if (!active()) return;
-    const races = readRaces(data);
-    state.pageData.calendar = { season, b: { races } };
+    const races = readRaces(result.data);
+    const edition = dataEdition(result);
+    state.pageData.calendar = { season, b: { races, editions: { races: edition } } };
+    showDataEdition($('#calendarEdition'), edition);
     if (JSON.stringify(races) !== signature) renderCalendar(races);
   } catch {
     if (!active() || initialRaces.length) return;
@@ -5519,6 +5753,8 @@ async function switchTab(tab, { fromPopState = false } = {}) {
   setTimeout(() => Motion.reveal(tab), 700);
   setTimeout(() => Motion.reveal(tab), 2200);
   state.tab = tab;
+  if (prevTab === 'home' && tab !== 'home') FeatureScreens.leaveHome();
+  if (tab !== 'home') { Live.controller?.abort(); Live.prefetch?.abort(); WeekendWeather.controller?.abort(); }
   if (prevTab === 'home' && tab !== 'home') {
     stopCountdown();
     GhostLap.stop($('#nextTrack'), true);
@@ -5535,6 +5771,7 @@ async function switchTab(tab, { fromPopState = false } = {}) {
   }
   _currentTabAbortController = new AbortController();
   const tabSignal = _currentTabAbortController.signal;
+  FeatureScreens.enter(tab, tabSignal);
 
   // the old screen fades out while the new one comes in (View Transitions); without the API the panels just swap.
   // The tab itself (state, menu, address) changes at once; the transition only animates the panels.
@@ -5569,17 +5806,10 @@ async function switchTab(tab, { fromPopState = false } = {}) {
       link.classList.toggle('active', selected);
       if (selected) link.setAttribute('aria-current', 'page'); else link.removeAttribute('aria-current');
     });
-    const secondaryTabs = ['circuits', 'teams', 'compare', 'my', 'history'];
+    const secondaryTabs = ['circuits', 'teams', 'compare', 'my', 'history', 'news', 'strategy'];
     const isSecondary = secondaryTabs.includes(tab);
-    const tabNames = { home: 'Обзор', standings: 'Турнир', calendar: 'Календарь', circuits: 'Трассы', drivers: 'Пилоты', teams: 'Команды', compare: 'Сравнение', my: 'Моё', history: 'История' };
-    const bottomMoreBtn = $('#bottomMore');
-    if (bottomMoreBtn) {
-      bottomMoreBtn.classList.toggle('active', isSecondary);
-      const subLabel = isSecondary ? (tabNames[tab] || 'Ещё') : 'Ещё';
-      const textNode = Array.from(bottomMoreBtn.childNodes).find(n => n.nodeType === Node.TEXT_NODE);
-      if (textNode) textNode.textContent = subLabel;
-      else bottomMoreBtn.append(document.createTextNode(subLabel));
-    }
+    const tabNames = { home: 'Обзор', standings: 'Турнир', calendar: 'Календарь', circuits: 'Трассы', drivers: 'Пилоты', teams: 'Команды', compare: 'Сравнение', my: 'Моё', history: 'История', news: 'Новости', strategy: 'Strategy Lab' };
+    for (const id of ['#bottomMore', '#desktopMore']) $(id)?.classList.toggle('active', isSecondary);
     if (!fromPopState) syncHashWithTab(tab);
     document.title = `${tabNames[tab] || 'Обзор'} · F1 Timeline 2.0`;
     const pageH1 = $('#pageH1');
@@ -5599,7 +5829,9 @@ async function switchTab(tab, { fromPopState = false } = {}) {
     teams: 'Команды Формулы‑1: логотипы, руководство, личные дела, пит-стопы и история.',
     compare: 'Сравнение двух пилотов Формулы‑1: очки, квалификации, финиши и дуэли по этапам.',
     my: 'Избранные пилоты и команды, просмотренные гонки и личная статистика.',
-    history: 'Все чемпионы мира Формулы‑1 с 1950 года и итоговые таблицы любого сезона.'
+    history: 'Все чемпионы мира Формулы‑1 с 1950 года и итоговые таблицы любого сезона.',
+    news: 'Новости Формулы-1 с указанием источников и ссылками на оригинальные публикации.',
+    strategy: 'Шины, пит-стопы, позиции и гоночный темп по кругам прошедших Гран-при.'
   };
   document.querySelector('meta[name="description"]')?.setAttribute('content', tabDesc[tab] || tabDesc.home);
   NavMotion.update(true);
@@ -5658,105 +5890,7 @@ async function refreshAll() {
   }
 }
 
-async function exportUpdatedHtmlFile() {
-  try {
-    toast('Формирование обновлённого HTML файла…');
-
-    const idbEntries = (typeof f1IdbStore !== 'undefined' && f1IdbStore.getAll)
-      ? await f1IdbStore.getAll()
-      : [];
-
-    const currentSnap = getEmbeddedSnapshot() || {};
-    const endpointsMap = Object.assign({}, currentSnap.endpoints || {});
-
-    let newEntriesCount = 0;
-    for (const item of idbEntries) {
-      if (item && item.path && item.data) {
-        const clean = String(item.path).replace(/^\/+/, '');
-        endpointsMap[clean] = item.data;
-        newEntriesCount++;
-      }
-    }
-
-    const seasonsSet = new Set(currentSnap._metadata?.seasons || [2018, 2019, 2020, 2021, 2022, 2023, 2024, 2025, 2026]);
-    for (const key of Object.keys(endpointsMap)) {
-      const match = key.match(/^(\d{4})/);
-      if (match) seasonsSet.add(Number(match[1]));
-    }
-    const seasons = Array.from(seasonsSet).sort((a, b) => a - b);
-
-    const mergedSnapshot = [{
-      _metadata: {
-        generatedAt: new Date().toISOString(),
-        version: '2.2-embedded-full',
-        seasons,
-        source: 'Jolpica F1 API + Ergast Database Archive + Embedded Snapshot + Local IndexedDB Sync',
-        totalEndpoints: Object.keys(endpointsMap).length
-      },
-      endpoints: endpointsMap
-    }];
-
-    const serializedSnapshot = JSON.stringify(mergedSnapshot);
-    const safeSnapshotJson = serializedSnapshot.replace(/</g, '\\u003c');
-
-    let fullHtml = '';
-    try {
-      if (typeof window !== 'undefined' && window.location && window.location.href) {
-        const resp = await fetch(window.location.href);
-        if (resp.ok) {
-          const rawHtml = await resp.text();
-          const snapTagRegex = new RegExp('<' + 'script\\s+type="application/json"\\s+id="f1-snapshot">[\\s\\S]*?<\\/' + 'script>', 'i');
-          if (snapTagRegex.test(rawHtml)) {
-            fullHtml = rawHtml.replace(
-              snapTagRegex,
-              () => '<' + 'script type="application/json" id="f1-snapshot">\n' + safeSnapshotJson + '\n<' + '/script>'
-            );
-          }
-        }
-      }
-    } catch (fetchErr) {
-      console.warn('Fetch template fallback to DOM outerHTML:', fetchErr);
-    }
-
-    if (!fullHtml) {
-      const docClone = document.documentElement.cloneNode(true);
-      docClone.querySelectorAll('.modal').forEach(m => { m.style.display = 'none'; });
-      const toastEl = docClone.querySelector('#toast');
-      if (toastEl) {
-        toastEl.hidden = true;
-        toastEl.textContent = '';
-      }
-
-      const snapEl = docClone.querySelector('#f1-snapshot');
-      if (snapEl) {
-        snapEl.textContent = '\n' + safeSnapshotJson + '\n';
-      }
-
-      fullHtml = `<!DOCTYPE html>\n` + docClone.outerHTML;
-    }
-
-    const blob = new Blob([fullHtml], { type: 'text/html;charset=utf-8' });
-    const blobUrl = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = blobUrl;
-    const dateStr = new Date().toISOString().slice(0, 10);
-    a.download = `f1_timeline_synced_${dateStr}.html`;
-    document.body.appendChild(a);
-    a.click();
-
-    setTimeout(() => {
-      document.body.removeChild(a);
-      URL.revokeObjectURL(blobUrl);
-    }, 2000);
-
-    toast(`Экспорт завершён: ${Object.keys(endpointsMap).length} эндпоинтов встроено (+${newEntriesCount} из IndexedDB)`);
-    return true;
-  } catch (err) {
-    console.error('exportUpdatedHtmlFile failed:', err);
-    toast('Ошибка при экспорте HTML файла. Подробности в консоли.');
-    return false;
-  }
-}
+async function exportUpdatedHtmlFile(...args) { const self = exportUpdatedHtmlFile; await LazyMod.load(); if (exportUpdatedHtmlFile === self) throw new Error("exportUpdatedHtmlFile: second script missing"); return exportUpdatedHtmlFile(...args); }
 
 function initExportModal() {
   const exportBtn = $('#exportHtmlBtn') || $('#exportBtn');
@@ -5809,6 +5943,8 @@ function initExportModal() {
 
 function initEvents() {
   $('#nav')?.addEventListener('click', e => {
+    const more = e.target.closest('#desktopMore');
+    if (more) { MoreSheet.toggle(more); return; }
     const btn = e.target.closest('a[data-tab], button[data-tab]');
     if (!btn) return;
     if (btn.tagName === 'A') { if (e.metaKey || e.ctrlKey || e.shiftKey || e.button) return; e.preventDefault(); }   // plain click: no page jump, the tab is switched in place; Ctrl/Cmd-click opens the tab address in a new window
@@ -5848,7 +5984,7 @@ function initEvents() {
     }
   } catch {}
 
-  $('#standingsSeason')?.addEventListener('change', loadStandingsPage);
+  $('#standingsSeason')?.addEventListener('change', () => loadStandingsPage());
   $('#calendarSeason')?.addEventListener('change', () => loadCalendarPage({ signal: _currentTabAbortController?.signal }));
   $('#weekendCalendarLink').addEventListener('click', async e => {
     if (e.metaKey || e.ctrlKey || e.shiftKey || e.altKey) return;
@@ -5875,11 +6011,11 @@ function initEvents() {
 
   $('#teamSeason')?.addEventListener('change', loadTeamsPage);
 
-  $('#historySeason')?.addEventListener('change', loadHistory);
+  $('#historySeason')?.addEventListener('change', () => loadHistory());
 
-  $('#compareSeason')?.addEventListener('change', loadComparePage);
-  $('#compareA')?.addEventListener('change', renderComparison);
-  $('#compareB')?.addEventListener('change', renderComparison);
+  $('#compareSeason')?.addEventListener('change', () => loadComparePage());
+  $('#compareA')?.addEventListener('change', () => renderComparison());
+  $('#compareB')?.addEventListener('change', () => renderComparison());
   $('#mySeason')?.addEventListener('change', () => loadMyPage({ stats: false }));
   $('#compareSwap')?.addEventListener('click', () => {
     const a = $('#compareA').value;
@@ -5980,7 +6116,7 @@ function initEvents() {
 
   window.addEventListener('offline', () => setStatus('offline', 'OFFLINE'));
   window.addEventListener('online', () => {
-    setStatus('updated', 'ОНЛАЙН');
+    setStatus('', 'СИНХРОНИЗАЦИЯ');
     refreshAll();
   });
 }
@@ -6192,425 +6328,14 @@ function prewarmSnapshotBundles() {
 
 
 
-function formatSecondsToLapTime(sec) {
-  const n = Number(sec);
-  if (!Number.isFinite(n) || n <= 0) return '—';
-  const mins = Math.floor(n / 60);
-  const rem = (n - mins * 60).toFixed(3).padStart(6, '0');
-  return mins > 0 ? `${mins}:${rem}` : `${rem}с`;
-}
-
-function calcMedianLapTime(values = []) {
-  const clean = (values || []).map(Number).filter(v => Number.isFinite(v) && v > 20 && v < 300).sort((a, b) => a - b);
-  if (!clean.length) return null;
-  const mid = Math.floor(clean.length / 2);
-  return clean.length % 2 !== 0 ? clean[mid] : (clean[mid - 1] + clean[mid]) / 2;
-}
-
-function hexToRgba(hex, alpha = 0.2) {
-  const s = String(hex || '').trim();
-  if (s.startsWith('rgba(')) {
-    return s.replace(/[\d.]+\)$/, `${alpha})`);
-  }
-  if (s.startsWith('rgb(')) {
-    return s.replace(/^rgb\(/, 'rgba(').replace(/\)$/, `, ${alpha})`);
-  }
-  const clean = s.replace('#', '');
-  const full = clean.length === 3 ? clean.split('').map(c => c + c).join('') : clean.padEnd(6, '8').slice(0, 6);
-  const num = parseInt(full, 16);
-  if (Number.isNaN(num)) return `rgba(136, 136, 136, ${alpha})`;
-  return `rgba(${(num >> 16) & 255}, ${(num >> 8) & 255}, ${num & 255}, ${alpha})`;
-}
 
 
-function computeTeammateStintDelta(results = [], adaptedStrategy = null, season = null, openF1Stints = null, lapsModel = null) {
-  const yr = Number(season) || Number(lapsModel?.season) || CURRENT_SEASON;
-  const series = lapsModel?.series || [];
-  const hasLapTimes = series.some(s => Array.isArray(s.lapDurations) && s.lapDurations.some(v => Number.isFinite(v) && v > 0));
-  if (!hasLapTimes) {
-    return { status: 'NO_DATA', season: yr, teams: [] };
-  }
 
-  const scLaps = new Set();
-  (lapsModel?.raceControlZones || []).forEach(z => {
-    for (let l = z.startLap; l <= z.endLap; l++) scLaps.add(l);
-  });
 
-  const seriesByDriverId = {};
-  const seriesByNumber = {};
-  series.forEach(s => {
-    if (s.driverId) seriesByDriverId[s.driverId] = s;
-    if (s.number) seriesByNumber[Number(s.number)] = s;
-  });
-
-  const byTeam = {};
-  (results || []).forEach(r => {
-    const tName = r.Constructor?.name || 'Команда';
-    const tId = r.Constructor?.constructorId || tName;
-    if (!byTeam[tId]) byTeam[tId] = { id: tId, name: tName, color: teamColor(tName), drivers: [] };
-    byTeam[tId].drivers.push(r);
-  });
-
-  const teamsOut = [];
-  Object.values(byTeam).forEach(team => {
-    if (team.drivers.length < 2) return;
-    const [dA, dB] = team.drivers;
-    const sA = seriesByDriverId[dA.Driver?.driverId] || seriesByNumber[Number(dA.number)];
-    const sB = seriesByDriverId[dB.Driver?.driverId] || seriesByNumber[Number(dB.number)];
-    if (!sA || !sB) return;
-
-    const rawStintsMap = (openF1Stints && typeof openF1Stints === 'object') ? openF1Stints : (lapsModel?.stintsMap && typeof lapsModel.stintsMap === 'object' ? lapsModel.stintsMap : null);
-    const resolveDriverStints = (drvRes, drvSeries) => {
-      const did = drvRes.Driver?.driverId;
-      if (adaptedStrategy?.[did]?.stints?.length) return adaptedStrategy[did].stints;
-      if (Array.isArray(drvSeries.stints) && drvSeries.stints.length) return drvSeries.stints;
-      const num = Number(drvRes.number || drvSeries.number);
-      const rawList = rawStintsMap ? (rawStintsMap[num] || rawStintsMap[String(num)] || rawStintsMap[did]) : null;
-      if (Array.isArray(rawList) && rawList.length) {
-        const maxLap = Math.max(1, (drvSeries.data?.length || 1) - 1);
-        return rawList.map((st, idx) => ({
-          stintNumber: Number(st.stintNumber || st.stint_number) || (idx + 1),
-          startLap: Number(st.startLap || st.lap_start) || 1,
-          endLap: Number(st.endLap || st.lap_end) || maxLap,
-          compound: (st.compound && st.compound !== 'UNKNOWN' ? String(st.compound).toUpperCase() : 'UNAVAILABLE')
-        }));
-      }
-      return [{ stintNumber: 1, startLap: 1, endLap: Math.max(1, (drvSeries.data?.length || 1) - 1), compound: 'UNAVAILABLE' }];
-    };
-    const stintsA = resolveDriverStints(dA, sA);
-    const stintsB = resolveDriverStints(dB, sB);
-    const maxStints = Math.max(stintsA.length, stintsB.length);
-    const stintComparisons = [];
-
-    const calcDriverStintMedian = (drvSeries, stint) => {
-      if (!stint || !drvSeries?.lapDurations) return null;
-      const pitSet = new Set(drvSeries.pitOutLaps || []);
-      (drvSeries.pitEvents || []).forEach(p => { pitSet.add(p.lap); pitSet.add(p.lap + 1); });
-      const clean = [];
-      for (let lap = stint.startLap; lap <= stint.endLap; lap++) {
-        if (lap === 1 && stint.endLap - stint.startLap >= 3) continue;
-        if (scLaps.has(lap) || pitSet.has(lap)) continue;
-        const dur = drvSeries.lapDurations[lap];
-        if (Number.isFinite(dur) && dur > 20) clean.push(dur);
-      }
-      return {
-        median: calcMedianLapTime(clean),
-        lapsCount: clean.length,
-        compound: stint.compound || 'UNAVAILABLE'
-      };
-    };
-
-    for (let idx = 0; idx < maxStints; idx++) {
-      const mA = calcDriverStintMedian(sA, stintsA[idx]);
-      const mB = calcDriverStintMedian(sB, stintsB[idx]);
-      if (!mA?.median && !mB?.median) continue;
-      const delta = (mA?.median && mB?.median) ? (mA.median - mB.median) : null;
-      stintComparisons.push({
-        stintNumber: idx + 1,
-        compoundA: mA?.compound || 'UNAVAILABLE',
-        compoundB: mB?.compound || 'UNAVAILABLE',
-        medianA: mA?.median || null,
-        medianB: mB?.median || null,
-        delta,
-        faster: delta !== null ? (delta < 0 ? sA.acronym || driverName(dA.Driver) : delta > 0 ? sB.acronym || driverName(dB.Driver) : 'Равно') : null
-      });
-    }
-
-    if (stintComparisons.length) {
-      teamsOut.push({
-        teamId: team.id,
-        teamName: team.name,
-        color: team.color,
-        driverA: { id: dA.Driver?.driverId, code: sA.acronym || dA.Driver?.code || dA.Driver?.familyName, name: driverName(dA.Driver) },
-        driverB: { id: dB.Driver?.driverId, code: sB.acronym || dB.Driver?.code || dB.Driver?.familyName, name: driverName(dB.Driver) },
-        stints: stintComparisons
-      });
-    }
-  });
-
-  if (!teamsOut.length) {
-    return { status: 'NO_DATA', season: yr, teams: [] };
-  }
-  return { status: 'OK', season: yr, teams: teamsOut };
-}
-if (typeof window !== 'undefined') window.computeTeammateStintDelta = computeTeammateStintDelta;
-
-function renderTeammateStintDeltaHtml(results = [], adaptedStrategy = null, season = null, openF1Stints = null, lapsModel = null) {
-  const deltaModel = computeTeammateStintDelta(results, adaptedStrategy, season, openF1Stints, lapsModel);
-  if (deltaModel.status !== 'OK' || !deltaModel.teams.length) {
-    return `
-      <div class="teammate-stint-section" id="teammateStintDelta" data-status="NO_DATA">
-        <div class="section-header-compact">
-          <h3 class="h4">${uiIcon('timer')} Сравнение темпа напарников по стинтам (Teammate Stint Delta)</h3>
-          <span class="prov-badge prov-unavail">НЕТ ДАННЫХ</span>
-        </div>
-        <div class="note-nodata">Нет данных по кругам <button type="button" class="info-tip" aria-label="Почему нет данных" aria-expanded="false"><span aria-hidden="true">i</span></button><span class="info-tip-body" hidden>Покруговые времена для расчёта медианного гоночного темпа напарников (без кругов SC/VSC и выезда из боксов) отсутствуют в протоколах данного этапа.</span></div>
-      </div>`;
-  }
-
-  return `
-    <div class="teammate-stint-section" id="teammateStintDelta" data-status="OK">
-      <div class="section-header-compact">
-        <h3 class="h4">${uiIcon('timer')} Сравнение темпа напарников по стинтам (Teammate Stint Delta)</h3>
-        <span class="subtle" style="font-size:12px">Медианный темп на комплекте шин · без кругов SC/VSC и пит-выездов</span>
-      </div>
-      <div class="teammate-stint-grid">
-        ${deltaModel.teams.map(t => `
-          <div class="tm-stint-card" style="--tm-color:${t.color}">
-            <div class="tm-stint-head">
-              <span>${esc(t.teamName)}</span>
-              <span class="subtle" style="font-size:12px">${esc(t.driverA.code)} vs ${esc(t.driverB.code)}</span>
-            </div>
-            ${t.stints.map(st => {
-              const tA = st.medianA ? formatSecondsToLapTime(st.medianA) : 'Нет данных';
-              const tB = st.medianB ? formatSecondsToLapTime(st.medianB) : 'Нет данных';
-              const dStr = st.delta !== null
-                ? `${st.faster}: &minus;${Math.abs(st.delta).toFixed(3)}с`
-                : 'Н/Д';
-              return `
-                <div class="tm-stint-row">
-                  <b>Stint ${st.stintNumber}</b>
-                  <span>${esc(t.driverA.code)}: <b>${tA}</b> · ${esc(t.driverB.code)}: <b>${tB}</b></span>
-                  <span class="tm-stint-delta-badge">${dStr}</span>
-                </div>`;
-            }).join('')}
-          </div>
-        `).join('')}
-      </div>
-    </div>`;
-}
-if (typeof window !== 'undefined') window.renderTeammateStintDeltaHtml = renderTeammateStintDeltaHtml;
 
 async function loadLapPositions(...args) { const self = loadLapPositions; await LazyMod.load(); if (loadLapPositions === self) throw new Error("loadLapPositions: second script missing"); return loadLapPositions(...args); }
 if (typeof window !== 'undefined') window.loadLapPositions = loadLapPositions;
 
-function renderPositionsChart(containerId, model) {
-  const box = document.getElementById(containerId);
-  if (!box) return;
-  if (ChartLib.waiting()) return void ChartLib.then(() => {
-    if (box.isConnected) renderPositionsChart(containerId, model);
-  });
-  if (state.charts['positionsChart']) {
-    try { state.charts['positionsChart'].stop?.(); state.charts['positionsChart'].destroy(); } catch {}
-    delete state.charts['positionsChart'];
-  }
-  const oldCanvas = document.getElementById('positionsChart');
-  if (oldCanvas && window.Chart && typeof Chart.getChart === 'function') {
-    try { Chart.getChart(oldCanvas)?.destroy(); } catch {}
-  }
-
-  if (!model || !Array.isArray(model.series) || !model.series.length) {
-    box.innerHTML = '<div class="empty" data-status="NO_DATA"><span class="prov-badge prov-unavail">НЕТ ДАННЫХ</span><p style="margin:6px 0 0">Покруговые позиции публикуются OpenF1 (с 2023 г.) и в протоколах Jolpica (laps.json).</p></div>';
-    return;
-  }
-
-  const rcZones = Array.isArray(model.raceControlZones) ? model.raceControlZones : [];
-  const rcBadgesHtml = rcZones.length
-    ? rcZones.map(z => `<span class="lap-rc-pill ${z.type.toLowerCase()}" data-rc-band="${esc(z.type)}">${uiIcon('flag')} ${esc(z.label)}: кр. ${z.startLap}–${z.endLap}</span>`).join('')
-    : '<span class="subtle" style="font-size:12px">Периодов SC / VSC / Red Flag не зафиксировано</span>';
-
-  const seenTeams = {};
-  box.innerHTML = `
-    <div class="section-header-compact" style="margin-bottom:6px">
-      <h3 class="h4" style="margin:0">${uiIcon('chart')} Динамика позиций по кругам (Lap-by-Lap Position Chart)</h3>
-      <span class="subtle" style="font-size:12px">Источник: ${esc(model.source || 'OpenF1 / Jolpica')}</span>
-    </div>
-    <p class="subtle" style="font-size:12px;margin:0 0 8px">Позиция каждого пилота от старта (0) до финиша (1..${model.totalLaps || (Math.max(...model.series.map(s => s.data.length)) - 1)} кр.). Наведите или нажмите на пилота, чтобы подсветить его траекторию.</p>
-    <div class="lap-rc-bar" id="lapRcLegend" aria-label="Периоды дирекции гонки и пит-стопы">
-      ${rcBadgesHtml}
-      <span class="lap-rc-pill" title="Метки пит-стопов на графике">${uiIcon('tyre')} Пит-стопы (S / M / H / I / W)</span>
-    </div>
-    <div class="chart-box tall"><canvas id="positionsChart" role="img" aria-label="Позиции пилотов по кругам"></canvas></div>
-    <div class="pos-legend" id="positionsLegend" role="group" aria-label="Выбор пилота на графике кругов">
-      ${model.series.map((s, i) => `<button type="button" class="pos-chip" data-idx="${i}" data-driver="${esc(s.driverId || s.acronym || s.name)}" style="--chip:${s.colour}">${esc(s.acronym || s.name)}</button>`).join('')}
-    </div>`;
-
-  const maxDataLen = Math.max(...model.series.map(s => (s.data || []).length));
-  const labels = Array.from({ length: maxDataLen }, (_, i) => i);
-
-  let activeDriverIdx = null;
-  let pinnedDriverIdx = null;
-
-  const datasets = model.series.map((s, idx) => {
-    const second = seenTeams[s.team] = (seenTeams[s.team] || 0) + 1;
-    const pitLapSet = new Set((s.pitEvents || []).map(p => Number(p.lap)));
-    return {
-      label: s.acronym || s.name,
-      fullName: s.name || s.acronym,
-      driverId: s.driverId || s.acronym,
-      baseColor: s.colour || '#e10600',
-      dimColor: hexToRgba(s.colour || '#e10600', 0.2),
-      data: s.data,
-      lapTimes: s.lapTimes || [],
-      gaps: s.gaps || [],
-      pitEvents: s.pitEvents || [],
-      borderColor: s.colour || '#e10600',
-      backgroundColor: s.colour || '#e10600',
-      borderDash: second > 1 ? [5, 4] : [],
-      borderWidth: 2.2,
-      pointRadius: ctx => pitLapSet.has(ctx.dataIndex) ? 5 : 0,
-      pointHoverRadius: 6,
-      tension: 0.22,
-      spanGaps: true
-    };
-  });
-
-  const rcAndPitOverlayPlugin = {
-    id: 'rcAndPitOverlay',
-    beforeDatasetsDraw(chart) {
-      if (!rcZones.length) return;
-      const { ctx, chartArea, scales: { x } } = chart;
-      if (!chartArea || !x) return;
-      ctx.save();
-      rcZones.forEach(z => {
-        const x1 = x.getPixelForValue(Math.max(0, z.startLap - 0.4));
-        const x2 = x.getPixelForValue(z.endLap + 0.4);
-        const left = Math.max(chartArea.left, Math.min(x1, x2));
-        const right = Math.min(chartArea.right, Math.max(x1, x2, left + 6));
-        ctx.fillStyle = z.type === 'RED'
-          ? 'rgba(255, 69, 58, 0.20)'
-          : z.type === 'VSC'
-            ? 'rgba(255, 159, 10, 0.16)'
-            : 'rgba(255, 214, 10, 0.16)';
-        ctx.fillRect(left, chartArea.top, right - left, chartArea.bottom - chartArea.top);
-        ctx.fillStyle = z.type === 'RED' ? '#ff453a' : z.type === 'VSC' ? '#ff9f0a' : '#ffd60a';
-        ctx.font = '700 9px "Oxanium", sans-serif';
-        ctx.fillText(z.type, left + 3, chartArea.top + 11);
-      });
-      ctx.restore();
-    },
-    afterDatasetsDraw(chart) {
-      const { ctx, scales: { x, y } } = chart;
-      if (!x || !y) return;
-      const compoundColors = {
-        SOFT: '#e10600', S: '#e10600',
-        MEDIUM: '#ffd000', M: '#ffd000',
-        HARD: '#f0f0f0', H: '#f0f0f0',
-        INTERMEDIATE: '#27c281', I: '#27c281',
-        WET: '#1b66e0', W: '#1b66e0'
-      };
-      ctx.save();
-      chart.data.datasets.forEach((ds, dsIdx) => {
-        if (!Array.isArray(ds.pitEvents) || !ds.pitEvents.length) return;
-        const isDimmed = activeDriverIdx !== null && activeDriverIdx !== dsIdx;
-        ctx.globalAlpha = isDimmed ? 0.2 : 1.0;
-        ds.pitEvents.forEach(pe => {
-          const lap = Number(pe.lap);
-          const pos = ds.data?.[lap];
-          if (!Number.isFinite(lap) || !Number.isFinite(pos)) return;
-          const px = x.getPixelForValue(lap);
-          const py = y.getPixelForValue(pos);
-          if (!Number.isFinite(px) || !Number.isFinite(py)) return;
-          const compKey = String(pe.compound || 'M').toUpperCase();
-          const cCol = compoundColors[compKey] || '#ffd000';
-          const shortL = compKey[0] || 'P';
-          ctx.beginPath();
-          ctx.arc(px, py, 5.5, 0, Math.PI * 2);
-          ctx.fillStyle = '#0b0d10';
-          ctx.fill();
-          ctx.lineWidth = 2;
-          ctx.strokeStyle = cCol;
-          ctx.stroke();
-          ctx.fillStyle = '#ffffff';
-          ctx.font = '800 7px "Inter", sans-serif';
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.fillText(shortL, px, py + 0.5);
-        });
-      });
-      ctx.restore();
-    }
-  };
-
-  const canvasEl = document.getElementById('positionsChart');
-  const chart = new Chart(canvasEl, {
-    type: 'line',
-    data: { labels, datasets },
-    plugins: [rcAndPitOverlayPlugin],
-    options: {
-      responsive: true,
-      maintainAspectRatio: false,
-      animation: chartAnimation(),
-      interaction: { mode: 'nearest', intersect: false },
-      plugins: {
-        legend: { display: false },
-        tooltip: {
-          callbacks: {
-            title: items => {
-              const lap = Number(items[0]?.label || 0);
-              return lap === 0 ? 'Старт (решётка)' : `Круг ${lap}`;
-            },
-            label: item => {
-              const ds = item.dataset;
-              const lap = item.dataIndex;
-              const pos = item.raw;
-              const gap = ds.gaps?.[lap] || (pos === 1 ? 'Лидер' : '—');
-              const lTime = ds.lapTimes?.[lap] || '—';
-              const pit = (ds.pitEvents || []).find(p => Number(p.lap) === lap);
-              const pitNote = pit ? ` · Пит-стоп (${pit.compound || 'Pit'}${pit.duration ? ', ' + pit.duration + 'с' : ''})` : '';
-              return ` ${ds.label} (${ds.fullName}): P${pos} · Отрыв: ${gap} · Круг: ${lTime}${pitNote}`;
-            }
-          }
-        }
-      },
-      scales: {
-        y: {
-          reverse: true,
-          min: 1,
-          max: Math.max(20, model.series.length),
-          ticks: { stepSize: 1, callback: v => `P${v}` },
-          grid: { color: 'rgba(128,128,128,0.12)' }
-        },
-        x: {
-          title: { display: true, text: 'Круг' },
-          ticks: { maxTicksLimit: 15 },
-          grid: { display: false }
-        }
-      }
-    }
-  });
-  state.charts['positionsChart'] = chart;
-
-  const applyHighlight = (idx) => {
-    activeDriverIdx = idx;
-    chart.data.datasets.forEach((ds, i) => {
-      if (idx === null) {
-        ds.borderWidth = 2.2;
-        ds.borderColor = ds.baseColor;
-        ds.backgroundColor = ds.baseColor;
-      } else if (idx === i) {
-        ds.borderWidth = 4;
-        ds.borderColor = ds.baseColor;
-        ds.backgroundColor = ds.baseColor;
-      } else {
-        ds.borderWidth = 1.5;
-        ds.borderColor = ds.dimColor;
-        ds.backgroundColor = ds.dimColor;
-      }
-    });
-    box.querySelectorAll('#positionsLegend .pos-chip').forEach((c, i) => {
-      c.classList.toggle('active', idx === i);
-      c.classList.toggle('dimmed', idx !== null && idx !== i);
-      c.setAttribute('aria-pressed', idx === i ? 'true' : 'false');
-    });
-    chart.update('none');
-  };
-
-  box.querySelectorAll('#positionsLegend .pos-chip').forEach(chip => {
-    const idx = Number(chip.dataset.idx);
-    chip.addEventListener('mouseenter', () => {
-      if (pinnedDriverIdx === null) applyHighlight(idx);
-    });
-    chip.addEventListener('mouseleave', () => {
-      if (pinnedDriverIdx === null) applyHighlight(null);
-    });
-    chip.addEventListener('click', () => {
-      pinnedDriverIdx = pinnedDriverIdx === idx ? null : idx;
-      applyHighlight(pinnedDriverIdx);
-    });
-  });
-}
-if (typeof window !== 'undefined') window.renderPositionsChart = renderPositionsChart;
 
 
 
@@ -6627,76 +6352,23 @@ async function renderComparison(...args) { const self = renderComparison; await 
 
 
 
-function buildSeasonIcs(races) {
-  const sessions = [
-    ['FirstPractice', '1-я тренировка', 60],
-    ['SecondPractice', '2-я тренировка', 60],
-    ['ThirdPractice', '3-я тренировка', 60],
-    ['SprintQualifying', 'Спринт-квалификация', 45],
-    ['SprintShootout', 'Спринт-квалификация', 45],
-    ['Sprint', 'Спринт', 60],
-    ['Qualifying', 'Квалификация', 60]
-  ];
-  const stamp = d => d.toISOString().replace(/[-:]/g, '').replace(/\.\d{3}/, '');
-  const escIcs = v => String(v || '').replace(/[\\,;]/g, m => '\\' + m).replace(/\n/g, '\\n');
-  const events = [];
-  const add = (race, key, title, start, minutes) => {
-    if (!Number.isFinite(start.getTime())) return;
-    const end = new Date(start.getTime() + minutes * 60000);
-    events.push([
-      'BEGIN:VEVENT',
-      `UID:f1-${race.season}-${race.round}-${key}@f1-timeline`,
-      `DTSTAMP:${stamp(new Date())}`,
-      `DTSTART:${stamp(start)}`,
-      `DTEND:${stamp(end)}`,
-      `SUMMARY:${escIcs(`F1 · ${race.raceName} · ${title}`)}`,
-      `LOCATION:${escIcs(`${race.Circuit?.circuitName || ''}, ${race.Circuit?.Location?.locality || ''}, ${race.Circuit?.Location?.country || ''}`)}`,
-      'END:VEVENT'
-    ].join('\r\n'));
-  };
-  races.forEach(race => {
-    sessions.forEach(([key, title, minutes]) => {
-      const s = race[key];
-      if (s?.date && s?.time) add(race, key, title, new Date(`${s.date}T${s.time}`), minutes);
-    });
-    if (race.date && race.time) add(race, 'Race', 'Гонка', new Date(`${race.date}T${race.time}`), 120);
-  });
-  return ['BEGIN:VCALENDAR', 'VERSION:2.0', 'PRODID:-//F1 Timeline//RU', 'CALSCALE:GREGORIAN', 'X-WR-CALNAME:Формула-1', ...events, 'END:VCALENDAR'].join('\r\n');
-}
 
-async function exportCalendarIcs() {
-  const season = Number($('#calendarSeason')?.value) || CURRENT_SEASON;
-  try {
-    const res = await request(`${season}.json`);
-    const races = readRaces(res.data);
-    if (!races.length) throw new Error('empty');
-    const blob = new Blob([buildSeasonIcs(races)], { type: 'text/calendar;charset=utf-8' });
-    const a = document.createElement('a');
-    a.href = URL.createObjectURL(blob);
-    a.download = `f1-${season}.ics`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    setTimeout(() => URL.revokeObjectURL(a.href), 1000);
-    toast(`Календарь ${season} сохранён: откройте файл, чтобы добавить сессии`);
-  } catch {
-    toast('Не удалось собрать календарь сезона');
-  }
-}
+async function exportCalendarIcs(...args) { const self = exportCalendarIcs; await LazyMod.load(); if (exportCalendarIcs === self) throw new Error("exportCalendarIcs: second script missing"); return exportCalendarIcs(...args); }
 
 // Where the numbers on each tab come from. The text is static on purpose (it names the services the tab really calls);
 // the dot and the date come from the last service check and from the embedded snapshot, never invented.
 const ProvBar = {
   LINES: {
-    home: 'Отрыв лидера, последняя и следующая гонка: <b>Jolpica F1</b>. Погода на уикенд: <b>Open-Meteo</b> (прогноз только на 15 дней вперёд). Живой режим сессии: <b>OpenF1</b>.',
+    home: 'Отрыв лидера, последняя и следующая гонка: <b>Jolpica F1</b>. Погода на уикенд: <b>Open-Meteo</b> (прогноз только на 15 дней вперёд). Данные завершённых сессий: <b>OpenF1</b>.',
     standings: 'Личный и командный зачёты, динамика мест по этапам: <b>Jolpica F1</b>. Пересчёт идёт по результатам этапов.',
     calendar: 'Календарь и результаты этапов: <b>Jolpica F1</b>. Прогноз погоды: <b>Open-Meteo</b>. Время сессий показано в вашем часовом поясе.',
     circuits: 'Результаты и история Гран-при: <b>Jolpica F1</b>. Контуры трасс, направление, границы секторов, перепад высот и зоны DRS измерены по телеметрии <b>OpenF1</b> на лучшем круге квалификации (зоны DRS по данным 2025 года: с 2026 года DRS не применяется). Рекорды круга и описания трасс записаны в сайт как справочные данные. Для старых трасс без телеметрии показана нарисованная схема с разметкой поворотов.',
     drivers: 'Результаты, очки и карьера: <b>Jolpica F1</b>. Фото пилотов: <b>OpenF1</b> и <b>Wikipedia</b>. Радар профиля считается из результатов этапов.',
     teams: 'Результаты и пит-стопы: <b>Jolpica F1</b>. Руководство команд: <b>Wikipedia</b> (инфобокс). Логотипы: <b>formula1.com</b>. Нет поля в источнике: «Нет данных».',
     compare: 'Очки, квалификации и финиши двух пилотов: <b>Jolpica F1</b>. Сравнение считается из результатов этапов, оценок и прогнозов нет.',
-    my: 'Избранное и отметки просмотренных гонок хранятся <b>только в этом браузере</b>. Результаты этапов: <b>Jolpica F1</b>.',
-    history: 'Чемпионы мира и итоговые таблицы с 1950 года: <b>Jolpica F1</b> (архив Ergast). Для старых сезонов часть полей в источнике отсутствует: тогда «Нет данных».'
+    my: 'Прогнозы, избранное и отметки просмотренных гонок хранятся в этом браузере. Расписание и классификации: <b>Jolpica F1</b>.',
+    history: 'Чемпионы мира и итоговые таблицы с 1950 года: <b>Jolpica F1</b> (архив Ergast). Источники отдельных исторических событий указаны в подборке.',
+    strategy: 'Шины, темп и позиции: <b>OpenF1</b>. Классификация и доступные времена остановок и кругов: <b>Jolpica F1</b>. Покрытие указано для каждой гонки.'
   },
   freshness() {
     let snap = '';
@@ -6722,7 +6394,9 @@ const ProvBar = {
         bar.setAttribute('role', 'note');
         panel.appendChild(bar);
       }
-      const f = this.freshness();
+      const f = tab === 'strategy'
+        ? { level: Health.level('openf1'), short: 'покрытие зависит от гонки', text: '' }
+        : this.freshness();
       // названия сервисов берутся из того же текста (выделены <b>), чтобы короткая строка не расходилась с полной
       const src = [...new Set([...line.matchAll(/<b>([^<]+)<\/b>/g)].map(m => m[1]).filter(x => /^[A-Z]/.test(x) || x.includes('.')))];
       const sum = `<b>Источники:</b> ${esc(src.join(', '))} · ${esc(f.short)}`, full = `${line} ${esc(f.text)}`;
@@ -6793,7 +6467,7 @@ const PWA = {
   }
 };
 
-const TAB_ORDER = ['home', 'standings', 'calendar', 'circuits', 'drivers', 'teams', 'compare', 'my', 'history'];
+const TAB_ORDER = ['home', 'standings', 'calendar', 'circuits', 'drivers', 'teams', 'compare', 'my', 'history', 'news', 'strategy'];
 
 function syncHashWithTab(tab) {
   if (SITE) {
@@ -6871,7 +6545,7 @@ function buildSearchIndex() {
     open: () => showCircuit(id)
   }));
   TAB_ORDER.forEach(tab => {
-    const btn = $(`#nav :is(button,a)[data-tab="${tab}"]`);
+    const btn = $(`#nav :is(button,a)[data-tab="${tab}"], #moreSheet a[data-tab="${tab}"]`);
     if (btn) push({ key: `p:${tab}`, kind: 'Раздел', title: btn.textContent.replace(/\[\d\]/, '').trim(), sub: 'Перейти в раздел', open: () => switchTab(tab) });
   });
   return items;
@@ -6971,7 +6645,7 @@ function initNavigation() {
     if (!btn) return;
     if (btn.tagName === 'A') { if (e.metaKey || e.ctrlKey || e.shiftKey || e.button) return; e.preventDefault(); }
     if (btn.dataset.tab) switchTab(btn.dataset.tab);
-    else if (btn.id === 'bottomMore') MoreSheet.toggle();
+    else if (btn.id === 'bottomMore') MoreSheet.toggle(btn);
     else if (btn.id === 'bottomSearch') openSearch();
   });
   $('#moreSheet')?.addEventListener('click', e => {
@@ -7007,72 +6681,88 @@ function initNavigation() {
 
 const Health = {
   services: {
-    jolpica: { label: 'Jolpica F1', what: 'результаты, зачёты, календарь', probe: 'https://api.jolpi.ca/ergast/f1/seasons.json?limit=1' },
-    openf1: { label: 'OpenF1', what: 'шины, позиции, телеметрия, флаги', probe: 'https://api.openf1.org/v1/sessions?session_key=latest' },
+    jolpica: { label: 'Jolpica F1', what: 'результаты, зачёты, календарь' },
+    openf1: { label: 'OpenF1', what: 'шины, позиции, телеметрия, флаги' },
     meteo: { label: 'Open-Meteo', what: 'прогноз погоды', probe: 'https://api.open-meteo.com/v1/forecast?latitude=0&longitude=0&current=temperature_2m' }
   },
   state: {},
   mark(name, ok, info = {}) {
-    if (!ok && /HTTP 4\d\d/.test(String(info.error || '')) && !/429/.test(String(info.error))) ok = true;
-    this.state[name] = { ok, ts: Date.now(), ms: info.ms ?? this.state[name]?.ms ?? null, error: ok ? null : String(info.error || 'нет ответа') };
+    const old = this.state[name] || {};
+    const ts = Date.now();
+    this.state[name] = { ...old, ok, ts, lastSuccessAt: ok && info.data !== false ? ts : old.lastSuccessAt, ms: info.ms ?? old.ms ?? null, error: ok ? null : String(info.error || 'нет ответа') };
     this.paint();
   },
-  async check(name) {
-    const svc = this.services[name];
-    const t0 = performance.now();
-    if (name === 'openf1') {
-      try {
-        await openF1Get('sessions?session_key=latest', null, { fresh: true });
-        this.mark('openf1', true, { ms: Math.round(performance.now() - t0) });
-      } catch { /* openF1Get already recorded the failure */ }
-      return;
-    }
-    try {
-      const res = await withTimeout(signal => fetch(svc.probe, { signal, cache: 'no-store' }), 8000);
-      this.mark(name, res.ok || res.status < 500 && res.status !== 429, { ms: Math.round(performance.now() - t0), error: res.ok ? null : `HTTP ${res.status}` });
-    } catch (err) {
-      this.mark(name, false, { error: err.message === 'timeout' ? 'таймаут 8 с' : 'нет соединения' });
-    }
+  recordData(name, ts) {
+    this.state[name].lastSuccessAt = ts;
+    this.paint();
   },
-  async checkAll() {
-    const fresh = n => this.state[n]?.ts && Date.now() - this.state[n].ts < 5 * 60 * 1000 && this.state[n].ok;
-    await Promise.all(Object.keys(this.services).filter(n => n !== 'openf1' || !fresh(n)).map(n => this.check(n)));
-    this.render();
+  pending(name, delta) {
+    const old = this.state[name] || {};
+    this.state[name] = { ...old, pending: Math.max(0, (old.pending || 0) + delta) };
+    this.paint();
+  },
+  async check(name, background = false, signal) {
+    const options = { background, signal };
+    try {
+      if (name === 'jolpica') await request('seasons.json?limit=1', { ...options, force: true, retries: 0 });
+      else if (name === 'openf1') {
+        const slot = Live.find();
+        if (background && slot && Date.now() >= slot.start && Date.now() < slot.end) return;
+        await openF1GetResult('sessions?session_key=latest', { ...options, fresh: true });
+      }
+      else {
+        const data = await DataGateway.network(name, this.services[name].probe, { ...options, timeout: 8000, retries: 0 });
+        if (data?.current) this.recordData(name, Date.now());
+      }
+    } catch { /* The gateway reports provider failures. */ }
+  },
+  async checkAll({ background = false } = {}) {
+    if (document.hidden || navigator.onLine === false || this.controller) return;
+    const controller = new AbortController();
+    this.controller = controller;
+    try {
+      const due = name => !background || Date.now() - (this.state[name]?.ts || 0) >= 5 * 60000;
+      await Promise.all(Object.keys(this.services).filter(due).map(name => this.check(name, background, controller.signal)));
+    } finally {
+      this.controller = null;
+      if ($('#healthPop')?.classList.contains('open')) this.render();
+    }
   },
   level(name) {
     const s = this.state[name];
-    if (!s) return 'unknown';
-    if (!s.ok) return 'down';
-    return s.ms && s.ms > 2500 ? 'slow' : 'ok';
+    if (navigator.onLine === false || s?.ok === false) return 'down';
+    if (!s?.ok) return 'unknown';
+    return s.ms > 2500 ? 'slow' : 'ok';
   },
   paint() {
-    $$('#healthDots i').forEach(i => { i.dataset.level = this.level(i.dataset.svc); });
-    try { ProvBar.render(state.tab || 'home'); } catch {}
+    if (this.frame) return;
+    this.frame = requestAnimationFrame(() => {
+      this.frame = null;
+      $$('#healthDots i').forEach(i => { i.dataset.level = this.level(i.dataset.svc); });
+      try { ProvBar.render(state.tab || 'home'); } catch {}
+    });
   },
   render() {
     const box = $('#healthPop');
     if (!box) return;
     const rows = Object.entries(this.services).map(([name, svc]) => {
       const s = this.state[name];
-      const lv = this.level(name);
-      const text = !s ? 'ещё не проверялся'
-        : s.ok ? `работает${s.ms ? ` · ответ ${s.ms} мс` : ''} · ${new Date(s.ts).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}`
-        : `недоступен: ${esc(s.error)}`;
-      return `<div class="health-row"><i class="health-dot" data-level="${lv}"></i><div><b>${svc.label}</b><small>${svc.what}</small></div><span class="health-text" data-level="${lv}">${text}</span></div>`;
+      const level = this.level(name);
+      const text = navigator.onLine === false ? 'Офлайн' : s?.pending ? 'Обновляется' : s?.ok === false
+        ? `Источник временно недоступен (${s.error})`
+        : s?.ok ? `Доступен${s.ms ? ` · ответ ${s.ms} мс` : ''}` : 'Ещё не проверялся';
+      const last = s?.lastSuccessAt ? new Date(s.lastSuccessAt).toLocaleString('ru-RU', { dateStyle: 'short', timeStyle: 'short' }) : null;
+      return `<div class="health-row"><i class="health-dot" data-level="${level}"></i><div><b>${svc.label}</b><small>${svc.what}</small></div><span class="health-text" data-level="${level}">${esc(text)}${last ? `<br>Последний успешный ответ: ${esc(last)}` : ''}</span></div>`;
     }).join('');
-    const down = Object.keys(this.services).filter(n => this.level(n) === 'down');
-    const snap = getEmbeddedSnapshot()?._metadata?.generatedAt;
     box.innerHTML = `
       <div class="health-head">Состояние источников данных</div>
       ${rows}
-      <p class="health-note">${down.length
-        ? `Недоступно: ${down.map(n => this.services[n].label).join(', ')}. Сайт показывает сохранённые данные: кэш браузера или встроенный снимок${snap ? ` от ${fmtDate(Date.parse(snap))}` : ''}.`
-        : 'Все источники отвечают. Данные запрашиваются при каждом открытии сайта.'}</p>
-      <button class="btn secondary sm" id="healthRecheck">Проверить сейчас</button>`;
-    $('#healthRecheck')?.addEventListener('click', async e => {
-      e.stopPropagation();
-      e.target.disabled = true;
-      e.target.textContent = 'Проверяем…';
+      <p class="health-note">При сбоях используются последние сохранённые данные, если они доступны. Открытый доступ OpenF1 обновляется после сессии.</p>
+      <button class="btn secondary sm" id="healthRecheck"${navigator.onLine === false ? ' disabled' : ''}>Проверить сейчас</button>`;
+    $('#healthRecheck')?.addEventListener('click', async event => {
+      event.stopPropagation();
+      event.target.disabled = true;
+      event.target.textContent = 'Проверяем…';
       await this.checkAll();
     });
   },
@@ -7081,19 +6771,19 @@ const Health = {
     if (!box) return;
     const open = force ?? !box.classList.contains('open');
     box.classList.toggle('open', open);
-    if (open) {
-      this.render();
-      if (!Object.keys(this.state).length) this.checkAll();
-    }
+    if (open) this.render();
   },
   init() {
-    $('#status')?.addEventListener('click', e => { e.stopPropagation(); this.toggle(); });
-    document.addEventListener('click', e => { if (!e.target.closest('#healthPop, #status')) this.toggle(false); });
-    const run = () => this.checkAll();
-    if (navigator.webdriver) return;  // automated browsers: probes only on demand
-    if (typeof requestIdleCallback !== 'undefined') requestIdleCallback(run, { timeout: 4000 }); else setTimeout(run, 2500);
-    setInterval(run, 10 * 60 * 1000);
-    window.addEventListener('online', run);
+    $('#status')?.addEventListener('click', event => { event.stopPropagation(); this.toggle(); });
+    document.addEventListener('click', event => { if (!event.target.closest('#healthPop, #status')) this.toggle(false); });
+    const run = () => this.checkAll({ background: true });
+    if (!navigator.webdriver) setInterval(run, 10 * 60000);
+    window.addEventListener('online', () => { this.paint(); run(); });
+    window.addEventListener('offline', () => { this.controller?.abort(); this.paint(); });
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) this.controller?.abort();
+      else if (!navigator.webdriver) run();
+    });
   }
 };
 
@@ -7319,66 +7009,121 @@ function weekendSessions(races) {
 }
 
 const Live = {
-  timer: null,
   current: null,
   forced: false,
-  busy: false,
+  controller: null,
+  nextCheck: 0,
+  lastData: null,
 
   find(now = Date.now()) {
-    return weekendSessions(state.calendar).find(s => now >= s.start - 10 * 60000 && now <= s.end + 20 * 60000) || null;
+    const sessions = weekendSessions(state.calendar);
+    // Prefer the active/upcoming slot to the result of an earlier session on the same day.
+    return sessions.find(s => now >= s.start - 10 * 60000 && now < s.end)
+      || sessions.filter(s => now >= s.end && now < s.end + 6 * 3600000).at(-1) || null;
   },
 
   init() {
     this.forced = new URLSearchParams(location.search).get('live') === 'latest';
     this.tick();
     setInterval(() => this.tick(), 30000);
+    window.addEventListener('online', () => { this.nextCheck = 0; this.tick(); });
+    window.addEventListener('offline', () => { this.controller?.abort(); this.nextCheck = 0; this.tick(); });
+    document.addEventListener('visibilitychange', () => {
+      if (document.hidden) { this.controller?.abort(); this.prefetch?.abort(); WeekendWeather.controller?.abort(); }
+      else this.tick();
+    });
+  },
+
+  permitted() {
+    return state.tab === 'home' && !document.hidden && !document.documentElement.classList.contains('mask-home');
   },
 
   tick() {
-    const session = this.forced ? { race: state.calendar?.find(r => isRaceCompleted({ ...r, season: state.season })) || {}, key: 'Race', label: 'Последняя сессия (режим просмотра)', kind: 'race', start: 0, end: 0, preview: true } : this.find();
-    this.current = session;
     const card = $('#liveCard');
     if (!card) return;
-    if (!session) {
-      card.hidden = true;
-      $('#liveBadge') && ($('#liveBadge').hidden = true);
-      clearInterval(this.timer);
-      this.timer = null;
+    if (!this.permitted()) {
+      this.controller?.abort();
+      if (state.tab === 'home' && !document.hidden) this.prepare();
+      else this.prefetch?.abort();
       return;
     }
-    card.hidden = false;
-    const badge = $('#liveBadge');
-    if (badge) badge.hidden = session.preview;
-    if (!this.timer) {
-      this.refresh();
-      this.timer = setInterval(() => this.refresh(), 60000);
+    const session = this.forced ? { id: 'preview', label: 'Последняя сессия (режим просмотра)', preview: true } : this.find();
+    if (session && !session.id) session.id = `${session.race.season ?? state.season}/${session.race.round}/${session.key}/${session.start}`;
+    if (this.current?.id !== session?.id) {
+      this.controller?.abort();
+      this.current = session;
+      this.nextCheck = 0;
+      this.lastData = null;
+      card.replaceChildren();
     }
+    card.hidden = !session;
+    if (!session) { this.prepare(); return; }
+    if (Date.now() >= this.nextCheck) this.refresh();
   },
 
-  async fetchData(session) {
-    const meta = (await openF1Get('sessions?session_key=latest', null, { fresh: true }))[0];
-    if (!meta) throw new Error('OpenF1 не вернул сессию');
-    const metaStart = Date.parse(meta.date_start);
-    const matches = session.preview || Math.abs(metaStart - session.start) < 4 * 3600 * 1000;
-    if (!matches) return { meta, waiting: true };
-    const key = meta.session_key;
-    const sinceMs = session.preview ? Date.parse(meta.date_end) - 6 * 60000 : Date.now() - 5 * 60000;
-    const since = new Date(sinceMs).toISOString();
-    if (this.store?.key !== key) this.store = { key, pos: {}, int: {} };
-    const store = this.store;
-    const isRace = /race|sprint/i.test(meta.session_name) && !/qualifying|shootout/i.test(meta.session_name);
-    const drivers = await openF1Get(`drivers?session_key=${key}`, d => ({ driver_number: d.driver_number, name_acronym: d.name_acronym, broadcast_name: d.broadcast_name, team_name: d.team_name, team_colour: d.team_colour }));
-    const rc = await openF1Get(`race_control?session_key=${key}`, null, { fresh: true });
-    const weather = await openF1Get(`weather?session_key=${key}&date>=${since}`, null, { fresh: true });
-    const stints = await openF1Get(`stints?session_key=${key}`, null, { fresh: true });
-    const laps = await openF1Get(`laps?session_key=${key}${isRace ? `&date_start>=${since}` : ''}`, l => ({ driver_number: l.driver_number, lap_number: l.lap_number, lap_duration: l.lap_duration }), { fresh: true });
-    const positions = isRace ? await openF1Get(`position?session_key=${key}&date>=${store.posSince || meta.date_start}`, p => ({ driver_number: p.driver_number, date: p.date, position: p.position }), { fresh: true }) : [];
-    const intervals = isRace ? await openF1Get(`intervals?session_key=${key}&date>=${store.intSince || new Date(sinceMs).toISOString()}`, i => ({ driver_number: i.driver_number, date: i.date, interval: i.interval, gap_to_leader: i.gap_to_leader }), { fresh: true }) : [];
-    const merge = (rows, map, sinceKey) => {
-      rows.forEach(r => { if (!map[r.driver_number] || r.date >= map[r.driver_number].date) map[r.driver_number] = r; if (!store[sinceKey] || r.date > store[sinceKey]) store[sinceKey] = r.date; });
-      return Object.values(map);
+  prepare() {
+    if (navigator.onLine === false || this.prefetch) return;
+    const now = Date.now();
+    const sessions = weekendSessions(state.calendar);
+    const next = sessions.find(session => session.start > now && session.start - now < 24 * 3600000);
+    if (!next || now - (this.preparedAt || 0) < 60 * 60000) return;
+    const controller = new AbortController();
+    this.prefetch = controller;
+    this.preparedAt = now;
+    const season = Number(next.race.season || state.season);
+    const options = { signal: controller.signal, background: true };
+    const previous = sessions.filter(session => session.race.round === next.race.round && session.end <= now).at(-1);
+    const archive = async () => {
+      if (season < OPENF1_FIRST_SEASON) return;
+      const rows = await openF1Get(`sessions?year=${season}`, null, options);
+      if (previous) {
+        const meta = matchOpenF1Session(rows, season, previous.race, previous.key, previous.start);
+        if (meta) await openF1Get(`drivers?session_key=${meta.session_key}`, null, { ...options, season });
+      }
     };
-    return { meta, key, isRace, drivers, rc, weather, stints, laps, positions: merge(positions, store.pos, 'posSince'), intervals: merge(intervals, store.int, 'intSince') };
+    Promise.allSettled([request(`${season}.json`, options), archive()]).finally(() => { this.prefetch = null; });
+  },
+
+  async fetchData(session, signal) {
+    const options = { signal, background: true, priority: true };
+    const season = Number(session.race?.season || state.season);
+    const meta = session.preview
+      ? (await openF1Get('sessions?session_key=latest', null, { ...options, fresh: !this.lastData }))[0]
+      : await findOpenF1Session(season, session.race, session.key, { ...options, start: session.start });
+    const end = Date.parse(meta?.date_end);
+    if (!meta || !Number.isFinite(end) || end > Date.now()) return null;
+    const key = Number(meta.session_key);
+    if (!Number.isInteger(key) || key <= 0) return null;
+    const since = new Date(end - 30 * 60000).toISOString();
+    const isRace = /^race$|^sprint$/i.test(meta.session_name || session.key);
+    const query = fields => fields.map(([field, filter]) => [field, `${field}?session_key=${key}${filter || ''}`]);
+    const queries = query([
+      ['drivers'], ['race_control'], ['weather', `&date>=${since}`], ['stints'],
+      ['laps', isRace ? `&date_start>=${since}` : ''],
+      ...(isRace ? [['position', `&date>=${since}`], ['intervals', `&date>=${since}`]] : [])
+    ]);
+    const results = await Promise.allSettled(queries.map(([, path]) => openF1GetResult(path, { ...options, season: meta.year || season, maxAge: 2 * 3600000 })));
+    if (signal.aborted) throw cancelledRequest();
+    const last = this.lastData?.key === key ? this.lastData : null;
+    const data = { meta, key, isRace, drivers: [], rc: [], weather: [], stints: [], laps: [], positions: [], intervals: [], fields: {}, unavailable: [] };
+    const aliases = { race_control: 'rc', position: 'positions' };
+    results.forEach((result, index) => {
+      const field = aliases[queries[index][0]] || queries[index][0];
+      const value = result.value;
+      if (result.status === 'fulfilled' && value.data.length) {
+        data[field] = value.data;
+        data.fields[field] = value;
+      } else if (last?.fields[field]) {
+        data[field] = last[field];
+        data.fields[field] = { ...last.fields[field], freshness: 'stale' };
+      } else if (result.status === 'rejected') data.unavailable.push(field);
+    });
+    const fields = Object.values(data.fields);
+    if (!fields.length && results.every(result => result.status === 'rejected')) throw results[0].reason;
+    if (!fields.length) return null;
+    data.updatedAt = Math.max(...fields.map(field => field.lastSuccessAt || 0));
+    data.freshness = data.unavailable.length || fields.every(field => field.freshness === 'stale' || field.freshness === 'offline') ? 'saved' : 'delayed';
+    return data;
   },
 
   model(data) {
@@ -7426,11 +7171,6 @@ const Live = {
   render(session, data) {
     const card = $('#liveCard');
     if (!card) return;
-    if (data.waiting) {
-      card.classList.add('quiet');
-      card.innerHTML = this.head(session, 'ожидаем данные OpenF1') + '<p class="subtle" style="margin:0">Сессия начнётся или данные ещё не опубликованы. Страница обновляется раз в минуту.</p>';
-      return;
-    }
     card.classList.remove('quiet');
     const m = this.model(data);
     const favs = Favs.list('driver');
@@ -7449,9 +7189,11 @@ const Live = {
         <td class="num">${r.compound ? `<span class="tyre-chip stint-compound-${r.compound === 'INTERMEDIATE' ? 'inter' : String(r.compound).toLowerCase()}">${comp[r.compound] || '?'}${Number.isFinite(r.age) ? ` · ${r.age}` : ''}</span>` : '—'}</td>
       </tr>`).join('')}</tbody></table></div>`
       : '<p class="subtle" style="margin:0">Данных о позициях пока нет.</p>';
-    const flags = m.flags.length ? `<ul class="live-flags">${m.flags.map(f => `<li><small>${new Date(f.date).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}${f.lap_number ? ` · круг ${f.lap_number}` : ''}</small> ${esc(f.message)}</li>`).join('')}</ul>` : '<p class="subtle" style="margin:0">Событий дирекции гонки нет.</p>';
+    const flags = m.flags.length ? `<ul class="live-flags">${m.flags.map(f => `<li><small>${new Date(f.date).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' })}${f.lap_number ? ` · круг ${f.lap_number}` : ''}</small> ${esc(f.message)}</li>`).join('')}</ul>` : '<p class="subtle" style="margin:0">Нет доступных сообщений дирекции гонки.</p>';
     const w = m.weather;
-    card.innerHTML = this.head(session, m.status ? m.status : '', m.isRace && m.curLap ? `круг ${m.curLap}` : '') + `
+    const status = { saved: 'Последние сохранённые данные', offline: 'Офлайн', delayed: 'Данные с задержкой' }[data.freshness];
+    const detail = [m.isRace && m.curLap ? `круг ${m.curLap}` : '', m.status].filter(Boolean).join(' · ');
+    card.innerHTML = this.head(session, status, detail) + `
       <div class="live-grid">
         <div>${table}</div>
         <div>
@@ -7459,37 +7201,77 @@ const Live = {
           ${w ? `<h3 class="h4">Трасса</h3><div class="live-weather"><span><b>${Number(w.track_temperature).toFixed(0)}°</b><small>асфальт</small></span><span><b>${Number(w.air_temperature).toFixed(0)}°</b><small>воздух</small></span><span><b>${w.rainfall ? 'дождь' : 'сухо'}</b><small>осадки</small></span><span><b>${Number(w.wind_speed).toFixed(0)}</b><small>ветер м/с</small></span></div>` : ''}
         </div>
       </div>
-      <p class="live-foot">Обновлено ${new Date().toLocaleTimeString('ru-RU')} · источник OpenF1 · автообновление раз в минуту</p>`;
+      <p class="live-foot">OpenF1${data.updatedAt ? ` · последние полученные данные ${new Date(data.updatedAt).toLocaleString('ru-RU', { dateStyle: 'short', timeStyle: 'short' })}` : ''}${data.unavailable?.length ? ' · часть данных недоступна' : ''}${Object.values(data.fields || {}).some(field => field.freshness === 'stale') ? ' · часть данных из кэша' : ''}</p>`;
   },
 
-  head(session, extra, extra2 = '') {
+  head(session, label, detail = '') {
     const title = session.preview ? session.label : `${ruGP(session.race.raceName || '')} · ${session.label}`;
     return `<div class="live-head">
-      <span class="live-pill${session.preview ? ' preview' : ''}"><i></i>${session.preview ? 'ПРОСМОТР' : 'LIVE'}</span>
+      <span class="live-pill preview">${esc(label)}</span>
       <h2>${esc(title)}</h2>
-      <span class="live-extra">${esc([extra2, extra].filter(Boolean).join(' · '))}</span>
+      <span class="live-extra">${esc(detail)}</span>
     </div>`;
   },
 
+  notice(session, label, message) {
+    const card = $('#liveCard');
+    if (!card) return;
+    card.classList.add('quiet');
+    card.innerHTML = this.head(session, label) + `<p class="subtle" style="margin:0">${esc(message)}</p>`;
+  },
+
   async refresh() {
-    if (this.busy || !this.current) return;
-    this.busy = true;
+    if (this.controller || !this.current || !this.permitted()) return;
     const session = this.current;
+    const now = Date.now();
+    const offline = navigator.onLine === false;
+    if (offline && this.lastData) {
+      this.render(session, { ...this.lastData, freshness: 'offline' });
+      this.nextCheck = now + 5 * 60000;
+      return;
+    }
+    if (!session.preview && now < session.end) {
+      if (offline) this.notice(session, 'Офлайн', 'Расписание доступно в календаре.');
+      else this.notice(session, 'Данные с задержкой', 'Бесплатный OpenF1 публикует данные после сессии. Расписание и сохранённые результаты доступны в календаре.');
+      this.nextCheck = session.end;
+      return;
+    }
+    this.nextCheck = now + 5 * 60000;
+    const controller = new AbortController();
+    this.controller = controller;
+    if (!this.lastData && !offline) this.notice(session, 'Обновляется', 'Проверяем, опубликованы ли данные сессии.');
+    // Classification and OpenF1 data have independent publication times and failure modes.
+    const path = { Race: 'results', Qualifying: 'qualifying', Sprint: 'sprint' }[session.key];
+    let classification;
+    if (!offline && path && !session.classificationSeen) {
+      const season = session.race.season || state.season;
+      classification = request(`${season}/${session.race.round}/${path}.json`, { signal: controller.signal, force: true, background: true, priority: true })
+        .then(result => {
+          if (controller.signal.aborted || this.current !== session || result.status !== 'NETWORK') return;
+          session.classificationSeen = true;
+          if (session.key === 'Race') renderLastRace(state.calendar);
+        }).catch(() => {});
+    }
     try {
-      const data = await this.fetchData(session);
-      this.render(session, data);
-    } catch (err) {
-      const card = $('#liveCard');
-      if (card?.isConnected) {
-        const gated = /HTTP 40[13]/.test(err.message);
-        card.classList.add('quiet');
-        card.innerHTML = this.head(session, 'нет связи с OpenF1') + `<p class="subtle" style="margin:0">${gated
-          ? 'OpenF1 сейчас не отдаёт данные без авторизации: у сервиса бывает платный доступ к прямому эфиру. Результаты появятся на сайте после сессии.'
-          : 'Не удалось загрузить данные сессии. Повторим через минуту.'}</p>`;
-      }
-      Health.mark('openf1', false, { error: err.message });
+      const data = await this.fetchData(session, controller.signal);
+      if (this.current !== session || controller.signal.aborted || !this.permitted()) return;
+      if (data) {
+        this.lastData = data;
+        if (data.freshness === 'delayed' && (data.isRace ? data.positions.length : data.laps.length)) {
+          this.nextCheck = session.preview ? Infinity : now + 30 * 60000;
+        }
+        this.render(session, offline ? { ...data, freshness: 'offline' } : data);
+      } else if (offline) this.notice(session, 'Офлайн', 'На этом устройстве пока нет сохранённых данных сессии.');
+      else if (this.lastData) this.render(session, { ...this.lastData, freshness: 'saved' });
+      else this.notice(session, 'Данные с задержкой', 'Данные сессии ещё не опубликованы. Следующая проверка через несколько минут.');
+    } catch (error) {
+      if (controller.signal.aborted || this.current !== session) return;
+      if (this.lastData) this.render(session, { ...this.lastData, freshness: 'saved' });
+      else if (offline) this.notice(session, 'Офлайн', 'На этом устройстве пока нет сохранённых данных сессии.');
+      else this.notice(session, 'Источник временно недоступен', 'OpenF1 не ответил на запрос этой сессии. Следующая проверка через несколько минут.');
     } finally {
-      this.busy = false;
+      await classification;
+      this.controller = null;
     }
   }
 };
@@ -7816,6 +7598,7 @@ function stewardEvents(messages, driversByNum = {}) {
 (async () => {
   initEvents();
   initNavigation();
+  FeatureScreens.init();
   initExtras();
   if (!window.f1TrackValidation && typeof validateCircuitSystem === 'function') {
     try { window.f1TrackValidation = validateCircuitSystem(false); } catch (e) {}
