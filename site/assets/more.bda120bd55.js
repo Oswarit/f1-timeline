@@ -3454,7 +3454,8 @@ function renderTelemetry(containerId, tel, title = 'Лучший круг гон
     options: {
       responsive: true,
       maintainAspectRatio: false,
-      animation: chartAnimation(),
+      // Reveal map and chart together. Never interpolate telemetry samples.
+      animation: false,
       interaction: { mode: 'index', intersect: false },
       plugins: { tooltip: { callbacks: {
         title: items => `${items[0].label} км`,

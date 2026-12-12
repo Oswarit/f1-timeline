@@ -2571,12 +2571,22 @@ function calendarTrackContourHtml(circuit, roundNum = '') {
     </div>`;
   }
 
-  return `<div class="track-thumb track-img cal-track-wrap" data-circuit-id="${esc(canon)}" data-direction="${dir}" title="${esc(cname)} · Направление: ${dirFull}">
+  const outline = TRACK_OUTLINES[canon];
+  const [s1, s2] = outline?.sectors || [];
+  const measured = outline?.source && outline.path === path && 0 < s1 && s1 < s2 && s2 < 1000;
+  const sectors = measured ? [s1, s2, 1000].map((end, i, ends) => {
+    const start = ends[i - 1] || 0;
+    const length = end - start;
+    return `<path class="cal-sector s${i + 1}" d="${path}" pathLength="1000" stroke-dasharray="${length} ${1000 - length}" stroke-dashoffset="-${start}"/>`;
+  }).join('') : '';
+
+  return `<div class="track-thumb track-img cal-track-wrap${measured ? ' measured' : ''}" data-circuit-id="${esc(canon)}" data-direction="${dir}" title="${esc(cname)} · Направление: ${dirFull}">
     <svg class="cal-track-svg" viewBox="${esc(vb)}" preserveAspectRatio="xMidYMid meet" role="img" aria-label="Контур трассы ${esc(cname)} (${dirFull})">
-      <path class="cal-track-glow" d="${path}"/>
+      ${sectors || `<path class="cal-track-glow" d="${path}"/>
       <path class="cal-track-base" d="${path}"/>
-      <path class="cal-track-main" d="${path}"/>
+      <path class="cal-track-main" d="${path}"/>`}
     </svg>
+    ${measured ? '<div class="cal-sector-key" aria-hidden="true"><b class="s1">S1</b><b class="s2">S2</b><b class="s3">S3</b></div>' : ''}
     <div class="cal-track-dir" data-dir="${dir}" aria-label="Направление движения: ${dirFull}">
       <span>${dirArrow} ${dirLabel}</span>
     </div>
@@ -2645,7 +2655,10 @@ function bindCalendarFilterBar(races = []) {
     filterBar.addEventListener('click', e => {
       const btn = e.target.closest('.cal-filter-btn');
       if (!btn) return;
-      applyCalendarFilter(btn.dataset.calFilter || 'ALL');
+      const filter = btn.dataset.calFilter || 'ALL';
+      if (filter === _activeCalendarFilter) return;
+      applyCalendarFilter(filter);
+      Motion.enter($('#calendarList'), 0, 5, 145);
     });
   }
 }
@@ -3174,7 +3187,9 @@ function pushModalHistoryEntry() {
   try {
     if (modalScrollRestoration === null) modalScrollRestoration = history.scrollRestoration;
     history.scrollRestoration = 'manual';
-    history.pushState({ overlay: 'modal' }, '');
+    // Forward or an in-page deep link already moved to the detail URL.
+    if (Deep.parse()) history.replaceState({ overlay: 'modal' }, '');
+    else history.pushState({ overlay: 'modal' }, '');
     window._modalHistoryEntry = true;
   } catch {}
 }
@@ -5790,12 +5805,10 @@ async function loadTeamsPage(...args) { const self = loadTeamsPage; await LazyMo
 async function loadHistory(...args) { const self = loadHistory; await Promise.all([LazyMod.load(), ChartLib.load()]); if (loadHistory === self) throw new Error("loadHistory: second script missing"); return loadHistory(...args); }
 
 let _currentTabAbortController = null;
-let _currentVt = null;
 
 async function switchTab(tab, { fromPopState = false } = {}) {
   const prevTab = state.tab;
   const dir = TAB_ORDER.indexOf(tab) - TAB_ORDER.indexOf(prevTab);
-  document.documentElement.style.setProperty('--tab-dx', dir === 0 || !prevTab ? '0px' : (dir > 0 ? '18px' : '-18px'));
   requestAnimationFrame(() => Motion.panelRows(tab));
   setTimeout(() => Motion.reveal(tab), 700);
   setTimeout(() => Motion.reveal(tab), 2200);
@@ -5811,7 +5824,6 @@ async function switchTab(tab, { fromPopState = false } = {}) {
   setTimeout(() => ProvBar.render(tab), 0);
   state._tabGeneration = (state._tabGeneration || 0) + 1;
   const gen = state._tabGeneration;
-  _currentVt?.skipTransition();
 
   if (_currentTabAbortController) {
     try { _currentTabAbortController.abort(); } catch {}
@@ -5820,32 +5832,15 @@ async function switchTab(tab, { fromPopState = false } = {}) {
   const tabSignal = _currentTabAbortController.signal;
   FeatureScreens.enter(tab, tabSignal);
 
-  // the old screen fades out while the new one comes in (View Transitions); without the API the panels just swap.
-  // The tab itself (state, menu, address) changes at once; the transition only animates the panels.
-  let swapped = false;
-  const swapPanels = () => {
-    if (swapped || gen !== state._tabGeneration) return;
-    swapped = true;
-    $$('.panel').forEach(p => p.classList.toggle('active', p.id === tab));
-    window.scrollTo({ top: 0, behavior: 'instant' });
-  };
-  const root = document.documentElement;
-  if (!fromPopState && prevTab && prevTab !== tab && document.startViewTransition && document.body.dataset.booted && !Motion.reduced() && (!navigator.webdriver || window.__f1ForceVT)) {
-    try {
-      root.classList.add('vt-run');
-      const vt = document.startViewTransition(swapPanels);
-      vt.ready?.catch(() => {});
-      vt.updateCallbackDone?.catch(() => {});
-      _currentVt = vt;
-      vt.finished.catch(() => {}).finally(() => {
-        if (_currentVt === vt) {
-          _currentVt = null;
-          root.classList.remove('vt-run');
-        }
-        swapPanels();
-      });
-    } catch { _currentVt = null; root.classList.toggle('vt-run', false); swapPanels(); }
-  } else swapPanels();
+  // The destination is interactive immediately. Only the incoming panel moves.
+  $$('.panel').forEach(p => p.classList.toggle('active', p.id === tab));
+  window.scrollTo({ top: 0, behavior: 'instant' });
+  if (prevTab !== tab) {
+    Motion.entry?.cancel();
+    if (prevTab && document.body.dataset.booted && !fromPopState) {
+      Motion.enter(document.getElementById(tab), 10 * Math.sign(dir), 0, 180);
+    }
+  }
 
   if (gen === state._tabGeneration) {
     $$('#nav [data-tab], #bottomNav [data-tab], #moreSheet [data-tab]').forEach(link => {
@@ -6041,8 +6036,6 @@ function initEvents() {
     applyCalendarFilter('ALL');
     await switchTab('calendar');
     if (state.tab !== 'calendar' || $('#calendarSeason').value !== season) return;
-    await _currentVt?.updateCallbackDone.catch(() => {});
-    if (state.tab !== 'calendar') return;
     const card = $$('#calendarList .race-card').find(el => el.dataset.race === round);
     if (!card) return;
     card.focus({ preventScroll: true });
@@ -6890,8 +6883,25 @@ try { const f0 = Favs.read(); document.documentElement.classList.toggle('has-fav
 const LoadedImgs = new Set();
 const Motion = {
   last: null,
-  reduced() { return window.matchMedia('(prefers-reduced-motion: reduce)').matches; },
+  preference: window.matchMedia('(prefers-reduced-motion: reduce)'),
+  reduced() { return this.preference.matches; },
+  entry: null,
+  enter(node, x, y, duration) {
+    if (!node?.animate || this.reduced()) return;
+    this.entry?.cancel();
+    const animation = node.animate([
+      { opacity: .68, transform: `translate3d(${x}px, ${y}px, 0)` },
+      { opacity: 1, transform: 'none' }
+    ], { duration, easing: 'cubic-bezier(.2,.7,.25,1)' });
+    this.entry = animation;
+    animation.onfinish = animation.oncancel = () => {
+      if (this.entry === animation) this.entry = null;
+    };
+  },
   init() {
+    this.preference.addEventListener?.('change', () => {
+      if (this.reduced()) this.entry?.cancel();
+    });
     document.addEventListener('load', e => { const t = e.target; if (t && t.tagName === 'IMG') { t.classList.add('loaded'); LoadedImgs.add(t.getAttribute('src')); } }, true);
     document.addEventListener('pointerdown', e => {
       this.last = { x: e.clientX, y: e.clientY, t: Date.now() };
