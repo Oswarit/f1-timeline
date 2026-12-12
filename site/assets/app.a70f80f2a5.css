@@ -532,11 +532,6 @@ main {
 }
 .panel.active {
   display: block;
-  animation: panelEntrance var(--dur-standard) var(--ease-smooth) forwards;
-}
-@keyframes panelEntrance {
-  from { opacity: 0.85; transform: translateX(var(--tab-dx, 0px)); }
-  to { opacity: 1; transform: none; }
 }
 .stagger-item {
   opacity: 1;
@@ -2041,13 +2036,6 @@ tbody tr:active {
     padding: 16px 14px 28px !important;
     margin: 0 !important;
   }
-  .modal.open .modal-box {
-    animation: modalBoxMobileSlideUp 0.28s cubic-bezier(0.16, 1, 0.3, 1) forwards !important;
-  }
-}
-@keyframes modalBoxMobileSlideUp {
-  from { opacity: 0; transform: translateY(32px); }
-  to { opacity: 1; transform: translateY(0); }
 }
 
 @media (max-width: 480px) {
@@ -2282,7 +2270,7 @@ th.sortable::after {
 }
 .modal.open {
   display: flex !important;
-  animation: modalOverlayFadeIn 0.24s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation: modalOverlayFadeIn 140ms ease-out;
 }
 .modal-box {
   background: var(--bg-card, #111318) !important;
@@ -2299,16 +2287,15 @@ th.sortable::after {
   transform-origin: center center;
 }
 .modal.open .modal-box {
-  animation: modalBoxPopIn 0.26s cubic-bezier(0.16, 1, 0.3, 1) forwards;
+  animation: modalBoxPopIn 190ms var(--ease-smooth);
 }
 @keyframes modalOverlayFadeIn {
-  from { opacity: 0; backdrop-filter: blur(0px); -webkit-backdrop-filter: blur(0px); }
-  to { opacity: 1; backdrop-filter: blur(8px); -webkit-backdrop-filter: blur(8px); }
+  from { opacity: .35; }
 }
 @keyframes modalBoxPopIn {
-  from { opacity: 0; transform: scale(0.985) translateY(6px); }
-  to { opacity: 1; transform: scale(1) translateY(0); }
+  from { transform: translateY(8px) scale(.978); }
 }
+.modal .pod { animation: none; }
 .modal-head {
   display: flex !important;
   justify-content: space-between !important;
@@ -2400,7 +2387,9 @@ main { overflow-x: hidden !important; }
 .modal-tab.active { color: #fff; background: var(--red); box-shadow: 0 4px 14px -4px var(--red-glow); }
 .modal-tab:focus-visible { outline: 2px solid var(--red2); outline-offset: 2px; }
 .modal-pane { display: none; }
-.modal-pane.active { display: block; animation: paneIn var(--dur-standard) var(--ease-smooth); }
+.modal-pane.active { display: block; animation: paneIn 155ms var(--ease-smooth); }
+.modal-pane.active[data-pane="telemetry"], .modal-pane.active[data-pane="overview"] { animation: none; }
+.telemetry-layout { animation: paneIn 165ms var(--ease-smooth); }
 @keyframes paneIn { from { opacity: 0; transform: translateY(6px); } to { opacity: 1; transform: none; } }
 .chart-box.tall { height: 420px; }
 .pos-legend { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 12px; }
@@ -2575,7 +2564,8 @@ tbody tr[role="button"]:hover, tbody tr[data-driver]:hover { background: var(--p
     max-height: 94vh !important; height: 94vh; border-radius: 18px 18px 0 0 !important;
     padding: 14px 14px calc(14px + env(safe-area-inset-bottom)) !important;
   }
-  .modal.open .modal-box { animation: sheetUp .3s var(--ease-smooth) forwards; }
+  .modal.open { backdrop-filter: none !important; -webkit-backdrop-filter: none !important; }
+  .modal.open .modal-box { animation: sheetUp 210ms var(--ease-smooth); }
   .modal-head { position: sticky; top: -14px; z-index: 6; background: var(--bg-card, #111318); margin: -14px -14px 12px !important; padding: 14px !important; }
   .modal-head::before { content: ''; position: absolute; top: 6px; left: 50%; width: 38px; height: 4px; margin-left: -19px; border-radius: 2px; background: var(--line-strong); }
   .modal-tabs { top: 50px; }
@@ -2583,7 +2573,11 @@ tbody tr[role="button"]:hover, tbody tr[data-driver]:hover { background: var(--p
   .modal-box .stat-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
   .modal-box .stat-grid > :last-child:nth-child(odd), .stat-grid > :last-child:nth-child(odd) { grid-column: 1 / -1; }
 }
-@keyframes sheetUp { from { transform: translateY(40px); opacity: .4; } to { transform: none; opacity: 1; } }
+@keyframes sheetUp { from { transform: translateY(22px); } }
+@media (prefers-reduced-motion: reduce) {
+  .modal.open, .modal.open .modal-box, .modal-pane.active, .telemetry-layout { animation: none !important; }
+  .cal-filter-btn, .modal-tab, .race-card { transition: none !important; }
+}
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 1ms !important; animation-delay: 0ms !important; animation-iteration-count: 1 !important; transition-duration: 1ms !important; scroll-behavior: auto !important; }
 }
@@ -3591,6 +3585,38 @@ body { font-feature-settings: "tnum" 1, "lnum" 1, "ss01" 1; -webkit-font-smoothi
   display: block;
   overflow: hidden !important;
 }
+/* The preview shares the three sector colours with the circuit detail. */
+.cal-track-wrap.measured { --s1: #00e5ff; --s2: #ffd600; --s3: #ff6a3d; }
+[data-theme="light"] .cal-track-wrap.measured { --s1: #00708a; --s2: #8a6200; --s3: #c33208; }
+.measured .s1 { --sector: var(--s1); }
+.measured .s2 { --sector: var(--s2); }
+.measured .s3 { --sector: var(--s3); }
+.cal-sector {
+  fill: none;
+  stroke: #ed3932;
+  stroke-width: 9;
+  stroke-linejoin: round;
+}
+.cal-sector-key {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  display: grid;
+  gap: 5px;
+  font: 700 12px/1.2 var(--font-display);
+  opacity: 0;
+  pointer-events: none;
+}
+.cal-sector-key b { color: var(--sector); }
+.race-card:is(:hover, :focus-visible) .cal-sector { stroke: var(--sector); stroke-width: 12; }
+.race-card:is(:hover, :focus-visible) .cal-sector-key { opacity: 1; }
+@media (hover: hover) and (pointer: fine) and (prefers-reduced-motion: no-preference) {
+  .measured .cal-track-svg { transition: transform 190ms var(--ease-smooth); }
+  .cal-sector-key { transition: opacity 140ms ease-out; }
+  .race-card:is(:hover, :focus-visible) .measured .cal-track-svg {
+    transform: perspective(350px) translateX(-10px) rotateX(16deg) rotateY(-9deg) scale(1.055);
+  }
+}
 .cal-track-svg .cal-track-glow {
   fill: none;
   stroke: color-mix(in srgb, var(--season-neon, #ff2a1f) 22%, transparent);
@@ -4006,26 +4032,6 @@ tbody td { padding-top: 12px; padding-bottom: 12px; }
 
 /* ---- type floor: nothing in the interface is set below 12px ---- */
 small { font-size: max(12px, .8333em); }
-
-/* ---- tab change: the old screen leaves, the new one arrives ---- */
-:root { view-transition-name: none; }
-::view-transition-old(root), ::view-transition-new(root) { animation: none; }
-main { view-transition-name: page; }
-::view-transition-group(page) { animation: none; }
-::view-transition-old(page), ::view-transition-new(page) {
-  object-fit: none;
-  object-position: top left;
-}
-::view-transition-old(page) { animation: vtOut .16s ease-in both; }
-::view-transition-new(page) { animation: vtIn .32s var(--ease-smooth) both; }
-@keyframes vtOut { to { opacity: 0; transform: translateX(calc(var(--tab-dx, 0px) * -1)); } }
-@keyframes vtIn { from { opacity: 0; transform: translateX(var(--tab-dx, 0px)); } }
-@supports (view-transition-name: page) {
-  .panel.active { animation: none !important; }
-}
-@media (prefers-reduced-motion: reduce) {
-  ::view-transition-group(*), ::view-transition-old(*), ::view-transition-new(*) { animation: none !important; }
-}
 
 /* ---- loading: five start lights come on one by one, then go out ---- */
 .loading { display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 22px 12px; color: var(--muted); font-size: var(--fs-13); text-align: center; }
