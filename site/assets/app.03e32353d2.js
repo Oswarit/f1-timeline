@@ -1384,18 +1384,26 @@ function teamColor(name) {
 // Плашка состояния: на экране одно понятное слово, подробности в подсказке и в окне «Состояние источников».
 function statusWords(type) {
   if (navigator.onLine === false) return ['Офлайн', 'Устройство не в сети', 'offline'];
-  if (type) return ['Источники', 'Актуальность показана у каждого блока', ''];
+  if (['offline','snapshot','cached'].includes(type)) return ['Из кэша', 'Сохранённые данные. Подробности в подвале', 'offline'];
+  if (type === 'delayed') return ['Задержка', 'Ожидаем публикации', 'offline'];
+  if (type) return ['Источники', 'Подробности в разделе «Данные и помощь»', ''];
   return ['Обновляется', 'Проверяем актуальность данных', ''];
 }
 
 function setStatus(type) {
   const el = $('#status');
   if (!el) return;
-  const [word, detail, cls] = statusWords(type);
+  el.dataset.state = type || '';
+  const fallback = document.querySelector('.panel.active .standing-asof[data-reserve="true"]:not(:empty)');
+  const cached = document.querySelector('.panel.active .standing-asof[data-cached="true"]:not(:empty)');
+  const [word, detail, cls] = fallback && navigator.onLine
+    ? ['Резерв', 'Результаты гонки из OpenF1', 'offline']
+    : statusWords(document.querySelector('#news.active') ? 'updated' : cached ? 'cached' : type);
+  el.setAttribute('aria-label', word + '. ' + detail);
   el.className = `status ${cls}`;
   const t = $('#statusText');
   if (t) t.textContent = word;
-  el.dataset.short = word;
+  el.dataset.short = word === 'Источники' ? 'Данные' : word;
   el.title = `${detail}. Нажмите, чтобы проверить источники`;
 }
 
@@ -2282,7 +2290,10 @@ function showDataEdition(element, edition, prefix = '', fromCache = false) {
   else if (edition?.source && !['none', 'error'].includes(edition.source)) {
     label = 'Сохранённые данные' + (time ? ' · ' + time : '');
   }
+  element.dataset.cached = String(!fresh && label.startsWith('Сохранённые'));
+  element.dataset.reserve = String(prefix === 'OpenF1');
   element.textContent = [prefix, label].filter(Boolean).join(' · ');
+  if (element.matches('.standing-asof')) setStatus($('#status')?.dataset.state);
   element.title = knownTime ? 'Последнее успешное обновление: ' + fmtDate(timestamp) : '';
 }
 
@@ -5834,6 +5845,7 @@ async function switchTab(tab, { fromPopState = false } = {}) {
 
   // The destination is interactive immediately. Only the incoming panel moves.
   $$('.panel').forEach(p => p.classList.toggle('active', p.id === tab));
+  setStatus($('#status')?.dataset.state);
   window.scrollTo({ top: 0, behavior: 'instant' });
   if (prevTab !== tab) {
     Motion.entry?.cancel();
@@ -6424,35 +6436,43 @@ const ProvBar = {
   },
   render(tab) {
     try {
+      const info = document.getElementById('editionLog');
+      if (!info) return;
       const panel = document.getElementById(tab);
-      const line = this.LINES[tab];
-      if (!panel || !line) return;
-      let bar = panel.querySelector(':scope > .prov-bar');
-      if (!bar) {
-        bar = document.createElement('p');
-        bar.className = 'prov-bar';
-        bar.setAttribute('role', 'note');
-        panel.appendChild(bar);
+      const names = {nextEdition:'Календарь', heroEdition:'Лидер', fightEdition:'Борьба за титул',
+        lastRaceEdition:'Последняя гонка', calendarEdition:'Календарь'};
+      const log = new Map();
+      for (const row of panel?.querySelectorAll('.standing-asof:not(:empty)') || []) {
+        const name = names[row.id] || (row.dataset.asof?.endsWith('teams') ? 'Команды' : 'Пилоты');
+        const txt = row.title ? row.textContent + ' (' + row.title.split(': ').slice(1).join(': ') + ')' : row.textContent;
+        log.set(txt, [...(log.get(txt) || []), name]);
       }
-      const f = tab === 'strategy'
-        ? { level: Health.level('openf1'), short: 'покрытие зависит от гонки', text: '' }
-        : this.freshness();
-      // названия сервисов берутся из того же текста (выделены <b>), чтобы короткая строка не расходилась с полной
-      const src = [...new Set([...line.matchAll(/<b>([^<]+)<\/b>/g)].map(m => m[1]).filter(x => /^[A-Z]/.test(x) || x.includes('.')))];
-      const sum = `<b>Источники:</b> ${esc(src.join(', '))} · ${esc(f.short)}`, full = `${line} ${esc(f.text)}`;
-      // строка уже есть: меняем только текст, кнопка «i» остаётся той же (открытая подсказка и фокус не теряются)
-      if (bar.querySelector('.info-tip')) {
-        bar.querySelector('.pv-dot')?.setAttribute('data-level', f.level);
-        bar.querySelector('.pv-sum').innerHTML = sum;
-        bar.querySelector('.info-tip-body').innerHTML = full;
-        return;
-      }
-      bar.innerHTML = `<span class="pv-dot" data-level="${f.level}" aria-hidden="true"></span><span class="pv-sum">${sum}</span>`
-        + `<button type="button" class="info-tip" aria-label="Откуда данные" aria-expanded="false"><span aria-hidden="true">i</span></button>`
-        + `<span class="info-tip-body" hidden>${full}</span>`;
+      info.innerHTML = (this.LINES[tab] || '') + Array.from(log, ([txt,names]) =>
+        '<div>' + esc(names.join(', ') + ': ' + txt) + '</div>').join('');
     } catch {}
   }
 };
+
+// Keep detailed provenance and secondary links within one keyboard-accessible disclosure.
+{
+  const allNews = document.querySelector('#homeNewsBlock [data-feature-link="news"]');
+  if (allNews) allNews.textContent = 'Все новости';
+  const foot = document.querySelector('footer');
+  const help = document.createElement('details');
+  help.className = 'source-tools';
+  help.innerHTML = '<summary>Данные и помощь</summary><div id="editionLog"></div>';
+  const links = document.querySelector('.feature-brief .feature-links');
+  if (links) help.append(links);
+  const old = foot.firstElementChild;
+  if (old) help.append(old);
+  const credit = document.createElement('p');
+  credit.innerHTML = 'Архивные фото, кадрирование в карточках: <a href="https://commons.wikimedia.org/wiki/File:MJXKPW_240117_SF_F1_FVasseur_Red_PR_AN_076161-1920x0_YRHUGH_%28close-up%29.jpg">Вассёр, 2024 · Race Service for Ferrari Spa / Danyele</a> и <a href="https://commons.wikimedia.org/wiki/File:2025_Japan_GP_-_Aston_Martin_-_Fernando_Alonso_-_FP1.jpg">Aston Martin, 2025 · Liauzh</a> · <a href="https://creativecommons.org/licenses/by-sa/4.0/">CC BY-SA 4.0</a>.';
+  help.append(credit);
+  foot.append(help);
+  help.addEventListener('toggle', () => { if (help.open) ProvBar.render(state.tab); });
+  new MutationObserver(() => { if (help.open) ProvBar.render(state.tab); })
+    .observe(document.getElementById('main'), {subtree:true, childList:true});
+}
 
 const PWA = {
   reg: null,

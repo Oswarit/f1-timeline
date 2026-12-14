@@ -4975,3 +4975,14 @@ html.parsing #main { visibility: hidden; }
   #home.season-finished .hero-fight-card .hero-fight { min-height: 0; }
   #home.season-finished .hero-fight-card .hf-chart { height: 113px !important; }
 }
+
+.source-tools {width:100%; line-height:1.55; text-align:left}
+.source-tools summary {cursor:pointer; font-weight:700; padding:14px 0;color:var(--text)}
+.source-tools .feature-links, .source-tools #editionLog {margin:12px 0}
+.source-tools .foot-keys {display:block!important}
+.standing-asof:not(:empty) {
+  position:absolute!important; clip-path:inset(50%); height:1px!important; width:1px!important; overflow:hidden; padding:0!important; margin:0!important; white-space:nowrap; border:0!important;
+}
+#status.offline {color:#dc8832}
+
+#homeDrivers thead th:nth-child(-n+2),#homeTeams thead th:nth-child(-n+2){color:transparent!important;text-shadow:none}

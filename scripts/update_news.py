@@ -15,9 +15,13 @@ from xml.etree import ElementTree
 
 SOURCE = "Formula1News.co.uk"
 RSS_URL = "https://formula1news.co.uk/feed/"
+FEEDS = {SOURCE: RSS_URL, "Autosport": "https://www.autosport.com/rss/feed/f1/"}
 MAX_RSS_BYTES = 2 * 1024 * 1024
-MAX_PER_SOURCE = 20
 HOSTS = {
+    "Autosport": {"www.autosport.com", "autosport.com"},
+    "Formula 1": {"www.formula1.com"},
+    "Sky News": {"news.sky.com"},
+    "Aston Martin": {"www.astonmartinf1.com"},
     SOURCE: {"formula1news.co.uk", "www.formula1news.co.uk"},
     "FIA": {"fia.com", "www.fia.com"},
     "Mercedes-Benz Media": {"media.mercedes-benz.com"},
@@ -37,28 +41,33 @@ def canonical_url(value, source):
             (key, val) for key, val in parse_qsl(parts.query, keep_blank_values=True)
             if not key.lower().startswith("utm_") and key.lower() not in {"fbclid", "gclid", "mc_cid", "mc_eid"}
         ])
-        return urlunsplit(("https", parts.hostname.removeprefix("www."), parts.path.rstrip("/") + "/", query, ""))
+        host = parts.hostname.removeprefix("www.") if source == SOURCE else parts.hostname
+        return urlunsplit(("https", host, parts.path, query, ""))
     except (AttributeError, KeyError, ValueError):
         return None
 
 
 class FeedRedirectHandler(HTTPRedirectHandler):
+    def __init__(self, source):
+        super().__init__()
+        self.source = source
+
     def redirect_request(self, req, fp, code, msg, headers, new_url):
-        if not canonical_url(new_url, SOURCE):
+        if not canonical_url(new_url, self.source):
             raise URLError("RSS redirected outside the approved publisher")
         return super().redirect_request(req, fp, code, msg, headers, new_url)
 
 
-def download():
-    req = Request(RSS_URL, headers={
+def download(source=SOURCE):
+    req = Request(FEEDS[source], headers={
         "User-Agent": "F1 Timeline RSS reader (+https://oswarit.github.io/f1-timeline/)",
         "Accept": "application/rss+xml, application/xml, text/xml;q=0.9",
     })
-    with build_opener(FeedRedirectHandler()).open(req, timeout=15) as response:
+    with build_opener(FeedRedirectHandler(source)).open(req, timeout=45) as response:
         return response.read(MAX_RSS_BYTES + 1)
 
 
-def parse_items(raw, now):
+def parse_items(raw, now, source=SOURCE):
     if not raw or len(raw) > MAX_RSS_BYTES:
         raise ValueError("Invalid RSS size")
     # Decode before checking declarations. Reject DTDs/entities, including UTF-16/NUL
@@ -72,11 +81,11 @@ def parse_items(raw, now):
     for row in rows:
         try:
             title = " ".join(unescape(row.findtext("title", "")).split())
-            url = canonical_url(row.findtext("link", ""), SOURCE)
+            url = canonical_url(row.findtext("link", ""), source)
             date = parsedate_to_datetime(row.findtext("pubDate", ""))
         except (ValueError, TypeError, OverflowError):
             continue
-        if not date.tzinfo or date > now + timedelta(hours=2) or not url or not 5 <= len(title) <= 250:
+        if not date.tzinfo or date > now or date < now - timedelta(days=14) or not url or not 5 <= len(title) <= 250:
             continue
         if "<" in title or ">" in title or OFF_TOPIC.search(title):
             continue
@@ -84,7 +93,7 @@ def parse_items(raw, now):
             "title": title,
             "url": url,
             "publishedAt": date.astimezone(timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z"),
-            "source": SOURCE,
+            "source": source,
             "kind": "rumour" if RUMOUR.search(title) else "media",
         })
     if not items:
@@ -92,28 +101,44 @@ def parse_items(raw, now):
     return items
 
 
-def make_snapshot(raw, previous, now):
-    incoming = parse_items(raw, now)
+def topic(title):
+    low = title.lower()
+    if "ondas" in low and "aston" in low:
+        return "ondas-end"
+    if "vasseur" in low and re.search("resign|depart|leaves|steps down", low):
+        return "vasseur-exit"
+    if "wheatley" in low and "aston" in low:
+        return "wheatley-arrival"
+    return re.sub(r"[^a-zа-я0-9]+", "", low)
+
+
+def make_snapshot(incoming, previous, now):
     prior = previous.get("items", [])
-    # A cached/lagging provider may briefly serve an older edition.
-    # Retain recent stories absent from the returned feed and prefer freshly received metadata for the same URL.
-    by_url = {item["url"]: item for item in prior}
-    by_url.update({item["url"]: item for item in incoming})
-    ordered = sorted(by_url.values(), key=lambda item: (item["publishedAt"], item["url"]), reverse=True)
+    editions = json.loads(Path(__file__).with_name("editorial.json").read_text())
+    by_url = {i["url"]: i for i in prior + incoming + editions}
+    approved = {i["url"] for i in editions}
+    valid = []
+    for item in by_url.values():
+        date = datetime.fromisoformat(item["publishedAt"].replace("Z", "+00:00"))
+        if (now - timedelta(days=14) <= date.replace(tzinfo=timezone.utc) <= now
+                and canonical_url(item["url"], item["source"])):
+            valid.append(item)
+    ordered = sorted(valid, key=lambda i: (i["url"] in approved, i["publishedAt"]), reverse=True)
     titles = set()
-    counts = {}
     limited = []
     for item in ordered:
-        source = item["source"]
-        title = item["title"].casefold()
-        if title in titles or counts.get(source, 0) >= MAX_PER_SOURCE:
+        title = item.get("story") or topic(item["title"])
+        if title in titles:
             continue
         titles.add(title)
-        counts[source] = counts.get(source, 0) + 1
         limited.append(item)
-    if limited == prior:
+    limited.sort(key=lambda i: i["publishedAt"], reverse=True)
+    limited = limited[:60]
+    if not limited:
+        raise ValueError("No current news")
+    if limited == prior and previous.get("version") == 2:
         return previous
-    return {"version": 1, "updatedAt": now.isoformat(timespec="seconds").replace("+00:00", "Z"), "items": limited}
+    return {"version": 2, "updatedAt": now.isoformat(timespec="seconds").replace("+00:00", "Z"), "items": limited}
 
 
 def write_atomic(path, snapshot):
@@ -135,8 +160,17 @@ def main():
     args = parser.parse_args()
     try:
         previous = json.loads(args.output.read_text(encoding="utf-8")) if args.output.exists() else {}
-        raw = args.input.read_bytes() if args.input else download()
-        snapshot = make_snapshot(raw, previous, datetime.now(timezone.utc))
+        now = datetime.now(timezone.utc)
+        incoming = []
+        for source in ([SOURCE] if args.input else FEEDS):
+            try:
+                raw = args.input.read_bytes() if args.input else download(source)
+                incoming.extend(parse_items(raw, now, source))
+            except (OSError, ValueError, ElementTree.ParseError) as error:
+                print(f"{source}: {error}", file=sys.stderr)
+        if not incoming:
+            raise ValueError("All RSS sources failed")
+        snapshot = make_snapshot(incoming, previous, now)
         if snapshot != previous:
             write_atomic(args.output, snapshot)
         print(f"{len(snapshot['items'])} entries; {'snapshot updated' if snapshot != previous else 'snapshot unchanged'}")

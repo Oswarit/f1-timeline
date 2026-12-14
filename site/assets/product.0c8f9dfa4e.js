@@ -2,7 +2,7 @@
   'use strict';
 
   const PREDICTIONS_KEY = 'f1tl:predictions:v1';
-  const NEWS_KEY = 'f1tl:news:v1';
+  const NEWS_KEY = 'f1tl:news:v2';
   const MINUTE = 60_000;
   const DAY = 24 * 60 * MINUTE;
   const fields = [
@@ -418,7 +418,10 @@
     await tick();
   }
 
+  const inlinePhotos = {};
   const publishers = {
+    'Formula 1':['www.formula1.com'], 'Sky News':['news.sky.com'],
+    'Aston Martin':['www.astonmartinf1.com'], 'Autosport':['autosport.com','www.autosport.com'],
     'Formula1News.co.uk': ['formula1news.co.uk', 'www.formula1news.co.uk'],
     'Mercedes-Benz Media': ['media.mercedes-benz.com'],
     FIA: ['fia.com', 'www.fia.com']
@@ -426,13 +429,13 @@
   const labels = { official: 'Официально', media: 'СМИ', rumour: 'Неподтверждено' };
 
   function validatedNews(data) {
-    if (data?.version !== 1 || !Number.isFinite(Date.parse(data.updatedAt)) ||
-        !Array.isArray(data.items) || !data.items.length || data.items.length > 60) return null;
+    if (data?.version !== 2 || !Number.isFinite(Date.parse(data.updatedAt)) ||
+        !Array.isArray(data.items) || data.items.length > 60) return null;
     const seen = new Set();
     const valid = data.items.every(item => {
       try {
         const url = new URL(item.url);
-        if (!Object.hasOwn(publishers, item.source) || !Object.hasOwn(labels, item.kind) ||
+        if (Date.parse(item.publishedAt) > Date.now() + 120000 || !Object.hasOwn(publishers, item.source) || !Object.hasOwn(labels, item.kind) ||
             !publishers[item.source].includes(url.hostname) || url.protocol !== 'https:' ||
             url.username || url.password || url.port || url.pathname === '/' ||
             typeof item.title !== 'string' || item.title.length > 250 ||
@@ -483,11 +486,30 @@
 
   function spoilerFree() { return safeStorage.get('f1tl:spoilerFree') === '1'; }
 
-  function renderNews(container, data, full) {
+  function rankedNews(items) {
+    const score = item => {
+      const age = Date.now() - Date.parse(item.publishedAt);
+      const important = item.story || /contract|signs|review|penalty|decision|resigns|controvers|sponsor|principal|appeal|ban\b|approves/i.test(item.title);
+      return -age / DAY + (important && age < 3*DAY && item.kind !== 'rumour' ? 1.25 : 0)
+          + (item.story && age < 3*DAY ? 1.5 : 0);
+    };
+    return items.slice().sort((a,b) => score(b)-score(a));
+  }
+
+  function renderNews(container, data, full, saved=false) {
     container.replaceChildren();
     if (!data) {
       container.append(node('p', 'subtle', 'Лента пока недоступна.'));
       return;
+    }
+    if (!data.items.length) {
+      container.append(node('p','subtle','Пока нет публикаций.'));
+      return;
+    }
+    const newest = Math.max(...data.items.map(i => Date.parse(i.publishedAt)));
+    if (saved || Date.now()-newest > 48*60*MINUTE) {
+      container.append(node('p','feed-warning','Архив ленты · последняя публикация ' +
+        new Date(newest).toLocaleDateString('ru-RU')));
     }
     const aliases = full ? favoriteAliases() : [];
     const list = node('ul', 'product-news-list');
@@ -497,19 +519,39 @@
           stripName(new URL(item.url).pathname).includes(alias)))
         : data.items;
       list.replaceChildren();
-      for (const item of visible.slice(0, full ? 60 : 3)) {
+      const used = new Set();
+      for (const item of rankedNews(visible).slice(0, full ? 60 : 2)) {
         const row = node('li');
         const href = node('a', '', item.title);
         href.href = item.url;
         href.target = '_blank';
         href.rel = 'noopener noreferrer';
-        row.append(href);
+        const body = node('div');
+        const text = item.title + ' ' + new URL(item.url).pathname;
+        const photo = /vasseur|вассёр/i.test(text) ? 'vasseur' :
+          /aston[ -]martin/i.test(text) ? 'aston' : '';
+        const illustrated = photo && !used.has(photo);
+        if (illustrated) {
+          const pic = node('img','editorial-img');
+          pic.alt = photo === 'aston' ? 'Архив: болид Aston Martin, Япония, 2025' : 'Архив: Фред Вассёр, 2024';
+          pic.loading = 'lazy';
+          pic.decoding = 'async';
+          pic.onerror = () => { pic.remove(); row.classList.remove('has-photo'); };
+          pic.src = SITE ? SITE.base + 'assets/' + photo + '.jpg' : inlinePhotos[photo];
+          row.classList.add('has-photo');
+          row.append(pic);
+          used.add(photo);
+        }
+        row.append(body);
+        body.append(href);
         const date = new Date(item.publishedAt).toLocaleString('ru-RU', { dateStyle: 'medium', timeStyle: 'short' });
-        const timestamp = node('time', '', date);
+        const timestamp = node('time', '', !full ? new Date(item.publishedAt).toLocaleDateString('ru-RU',{day:'numeric',month:'short',timeZone:'UTC'}) : item.publishedAt.length===10 ? new Date(item.publishedAt).toLocaleDateString('ru-RU',{timeZone:'UTC'}) : date);
         timestamp.dateTime = item.publishedAt;
         const metadata = node('small', 'subtle');
-        metadata.append(item.source + ' · ', timestamp, ' · ' + labels[item.kind]);
-        row.append(metadata);
+        metadata.append(item.source + ' · ', timestamp);
+        if (full || item.kind==='rumour') metadata.append(' · ' + labels[item.kind]);
+        if (illustrated) metadata.append(' · Архивное фото');
+        body.append(metadata);
         list.append(row);
       }
       if (!visible.length) list.append(node('li', 'subtle', 'В свежей ленте пока нет публикаций об избранном.'));
@@ -524,6 +566,24 @@
     }
     renderList(false);
     container.append(list);
+  }
+
+  // One snapshot shared by both screens. Unmounting one view doesn't cancel the other.
+  let checkedAt = 0, currentNews = null, pendingNews = null;
+  function refreshNews(primary, hasData) {
+    if (pendingNews) return pendingNews;
+    pendingNews = (async () => {
+      // The hourly branch can still serve the old single-source edition after deploy.
+      const published = primary && await getNews(primary);
+      const feed = published?.items.length ? published :
+        (!hasData || !primary ? await getNews(SITE.base + 'data/news.json') : null);
+      if (feed && (feed.items.length || !hasData)) {
+        currentNews = feed;
+        checkedAt = Date.now();
+      }
+      return feed;
+    })().finally(() => { pendingNews = null; });
+    return pendingNews;
   }
 
   async function news(container, { full = false, signal } = {}) {
@@ -541,16 +601,20 @@
     if (inline) {
       try { data = validatedNews(JSON.parse(inline.textContent)) || data; } catch {}
     }
-    if (data) renderNews(container, data, full);
+    if (SITE && currentNews && Date.now() - checkedAt < 5*MINUTE &&
+        (!data || Date.parse(currentNews.updatedAt) >= Date.parse(data.updatedAt))) {
+      renderNews(container, currentNews, full, !navigator.onLine);
+      return;
+    }
+    if (data) renderNews(container, data, full, true);
     else container.replaceChildren(node('p', 'subtle', 'Загружаем новости…'));
     if (!SITE || signal?.aborted || navigator.onLine === false && data) {
       if (!data) renderNews(container, null, full);
       return;
     }
-    const remote = (primary && await getNews(primary, signal)) ||
-      (!data || !primary ? await getNews(SITE.base + 'data/news.json', signal) : null);
+    const remote = await refreshNews(primary, !!data);
     if (signal?.aborted || !container.isConnected || spoilerFree()) return;
-    if (remote && (!data || Date.parse(remote.updatedAt) >= Date.parse(data.updatedAt))) {
+    if (remote && (remote.items.length || !data) && (!data || Date.parse(remote.updatedAt) >= Date.parse(data.updatedAt))) {
       // Only a fully validated, at least equally recent snapshot replaces the local copy.
       safeStorage.set(NEWS_KEY, JSON.stringify(remote));
       renderNews(container, remote, full);

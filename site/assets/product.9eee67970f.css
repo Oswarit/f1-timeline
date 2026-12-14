@@ -1,0 +1,52 @@
+.product-form { margin-top: .75rem; }
+.product-weekend { font-weight: 700; margin-bottom: .75rem; }
+.product-select-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 12rem), 1fr)); gap: .75rem 1rem; }
+.product-select-grid label { display: grid; gap: .35rem; min-width: 0; }
+.product-select-grid select { width: 100%; min-width: 0; }
+.product-rule { margin: .85rem 0 0; }
+.product-status { min-height: 1.25em; }
+.product-history h3 { margin-bottom: .35rem; }
+.product-history details { padding: .5em 0; border-top: 1px solid var(--border, #363e4d); }
+.product-history summary { cursor: pointer; }
+.product-history ul { margin: .35rem 0; padding-left: 1.4rem; }
+.product-news-list { list-style: none; padding: 0; margin: .5rem 0; }
+.product-news-list li { padding: .55rem 0; overflow-wrap: anywhere; }
+.product-news-list li + li { border-top: 1px solid var(--border, #363e4d); }
+.product-news-list a { font-weight: 650; color: inherit; text-decoration: underline; text-underline-offset: .15em; }
+.product-news-list small { display: block; margin-top: .2em; }
+.product-news-filter { display: inline-flex; align-items: center; gap: .4em; }
+.product-news-list li {padding:16px 0}
+.product-news-list .has-photo {display:grid;grid-template-columns:clamp(110px,21vw,285px) minmax(0,1fr);align-items:center;gap:clamp(12px,2vw,24px)}
+.product-news-list .editorial-img {width:100%;aspect-ratio:1.75;object-fit:cover;object-position:50% 48%;border-radius:8px}
+.product-news-list .editorial-img[alt*="Вассёр"]{object-position:50% 15%}
+.product-news-list a {text-decoration:none;font-size:clamp(16px,1.5vw,20px);line-height:1.3}
+.product-news-list a:is(:hover,:focus-visible) {text-decoration:underline}
+.product-news-list small {margin-top:7px;line-height:1.4;font-size:13px}
+.feed-warning {font-weight:600; color:var(--text)}
+@media(max-width:600px){
+ .product-news-list .has-photo {grid-template-columns:minmax(0,1fr);gap:10px}
+ .product-news-list .editorial-img {aspect-ratio:2.1}
+}
+
+/* One pair at the end of overview. The detailed feed stays a list. */
+#homeNewsBlock .feature-title {align-items:center;margin-bottom:12px}
+#homeNewsBlock h2 {margin:0}
+#homeNewsBlock .card-link {display:inline-flex;min-height:44px;align-items:center;gap:8px}
+#homeNewsBlock .card-link::after {content:"→"}
+#homeNews .product-news-list {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin:0}
+#homeNews .product-news-list li {min-width:0;position:relative;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:0;display:flex;flex-direction:column;align-items:stretch;justify-content:center;overflow:hidden;gap:0}
+#homeNews .product-news-list li:has(img) {justify-content:flex-start}
+#homeNews .product-news-list li:hover,#homeNews .product-news-list li:focus-within {border-color:var(--red,#ec272c)}
+#homeNews .editorial-img {border-radius:0;width:100%;aspect-ratio:2.22;object-fit:cover}
+#homeNews .product-news-list li > div {padding:16px 18px}
+#homeNews .product-news-list a {font-size:clamp(17px,1.52vw,22px);line-height:1.2}
+#homeNews .product-news-list a::after {content:"";position:absolute;inset:0}
+#homeNews .product-news-list small {font-size:13px;margin-top:8px;line-height:1.4}
+@media (max-width:720px) {
+  #homeNews .product-news-list {grid-template-columns:minmax(0,1fr);gap:10px}
+  #homeNews .product-news-list li.has-photo {display:grid;grid-template-columns:31% minmax(0,1fr);align-items:stretch}
+  #homeNews .editorial-img {height:100%;aspect-ratio:auto;min-height:105px;max-height:155px}
+  #homeNews .product-news-list a {font-size:16px;line-height:1.23}
+  #homeNews .product-news-list small {font-size:12px;margin-top:6px}
+  #homeNews .product-news-list li > div {padding:12px}
+}

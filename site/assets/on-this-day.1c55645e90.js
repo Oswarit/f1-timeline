@@ -192,7 +192,7 @@
     let month = saved?.month || today.month;
     let day = saved?.day || today.day;
     let revision = 0;
-    container.innerHTML = `<div class="f1-analytics-heading"><h2>В этот день</h2><span class="subtle" data-f1-history-date></span></div>
+    container.innerHTML = `<div class="f1-analytics-heading"><span class="subtle" data-f1-history-date></span></div>
       ${full ? `<div class="f1-analytics-controls">
         <label>Месяц <select class="select" data-f1-history-month>${
           Array.from({ length: 12 }, (_, i) =>
