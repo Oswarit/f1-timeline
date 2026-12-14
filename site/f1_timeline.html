@@ -5200,6 +5200,29 @@ html.parsing #main { visibility: hidden; }
 #status.offline {color:#dc8832}
 
 #homeDrivers thead th:nth-child(-n+2),#homeTeams thead th:nth-child(-n+2){color:transparent!important;text-shadow:none}
+</style><style>
+/* One pair at the end of overview. The detailed feed stays a list. */
+#homeNewsBlock .feature-title {align-items:center;margin-bottom:12px}
+#homeNewsBlock h2 {margin:0}
+#homeNewsBlock .card-link {display:inline-flex;min-height:44px;align-items:center;gap:8px}
+#homeNewsBlock .card-link::after {content:"→"}
+#homeNews .product-news-list {display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:16px;margin:0}
+#homeNews .product-news-list li {min-width:0;position:relative;background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:0;display:flex;flex-direction:column;align-items:stretch;justify-content:center;overflow:hidden;gap:0}
+#homeNews .product-news-list li:has(img) {justify-content:flex-start}
+#homeNews .product-news-list li:hover,#homeNews .product-news-list li:focus-within {border-color:var(--red,#ec272c)}
+#homeNews .editorial-img {border-radius:0;width:100%;aspect-ratio:2.22;object-fit:cover}
+#homeNews .product-news-list li > div {padding:16px 18px}
+#homeNews .product-news-list a {font-size:clamp(17px,1.52vw,22px);line-height:1.2}
+#homeNews .product-news-list a::after {content:"";position:absolute;inset:0}
+#homeNews .product-news-list small {font-size:13px;margin-top:8px;line-height:1.4}
+@media (max-width:720px) {
+  #homeNews .product-news-list {grid-template-columns:minmax(0,1fr);gap:10px}
+  #homeNews .product-news-list li.has-photo {display:grid;grid-template-columns:31% minmax(0,1fr);align-items:stretch}
+  #homeNews .editorial-img {height:100%;aspect-ratio:auto;min-height:105px;max-height:155px}
+  #homeNews .product-news-list a {font-size:16px;line-height:1.23}
+  #homeNews .product-news-list small {font-size:12px;margin-top:6px}
+  #homeNews .product-news-list li > div {padding:12px}
+}
 </style></head>
 <body>
 <a class="skip-link" href="#main" tabindex="0" aria-label="Перейти к содержимому (skip to main content)">Перейти к содержимому</a>
@@ -5341,7 +5364,7 @@ html.parsing #main { visibility: hidden; }
         <div id="homeOnThisDay"></div>
       </section>
       <section id="homeNewsBlock" aria-labelledby="briefNewsTitle" hidden>
-        <div class="feature-title"><h2 id="briefNewsTitle">Новости Формулы-1</h2><a href="#news" class="card-link" data-feature-link="news">Вся лента</a></div>
+        <div class="feature-title"><h2 id="briefNewsTitle">Новости Формулы-1</h2><a href="#news" class="card-link" data-feature-link="news">Все новости</a></div>
         <div id="homeNews"></div>
       </section>
     </section>
@@ -7141,7 +7164,7 @@ html.parsing #main { visibility: hidden; }
         : data.items;
       list.replaceChildren();
       const used = new Set();
-      for (const item of rankedNews(visible).slice(0, full ? 60 : 3)) {
+      for (const item of rankedNews(visible).slice(0, full ? 60 : 2)) {
         const row = node('li');
         const href = node('a', '', item.title);
         href.href = item.url;
@@ -7166,10 +7189,11 @@ html.parsing #main { visibility: hidden; }
         row.append(body);
         body.append(href);
         const date = new Date(item.publishedAt).toLocaleString('ru-RU', { dateStyle: 'medium', timeStyle: 'short' });
-        const timestamp = node('time', '', item.publishedAt.length===10 ? new Date(item.publishedAt).toLocaleDateString('ru-RU',{timeZone:'UTC'}) : date);
+        const timestamp = node('time', '', !full ? new Date(item.publishedAt).toLocaleDateString('ru-RU',{day:'numeric',month:'short',timeZone:'UTC'}) : item.publishedAt.length===10 ? new Date(item.publishedAt).toLocaleDateString('ru-RU',{timeZone:'UTC'}) : date);
         timestamp.dateTime = item.publishedAt;
         const metadata = node('small', 'subtle');
-        metadata.append(item.source + ' · ', timestamp, ' · ' + labels[item.kind]);
+        metadata.append(item.source + ' · ', timestamp);
+        if (full || item.kind==='rumour') metadata.append(' · ' + labels[item.kind]);
         if (illustrated) metadata.append(' · Архивное фото');
         body.append(metadata);
         list.append(row);
@@ -7188,6 +7212,22 @@ html.parsing #main { visibility: hidden; }
     container.append(list);
   }
 
+  // One snapshot shared by both screens. Unmounting one view doesn't cancel the other.
+  let checkedAt = 0, currentNews = null, pendingNews = null;
+  function refreshNews(primary, hasData) {
+    if (pendingNews) return pendingNews;
+    pendingNews = (async () => {
+      const feed = (primary && await getNews(primary)) ||
+        (!hasData || !primary ? await getNews(SITE.base + 'data/news.json') : null);
+      if (feed && (feed.items.length || !hasData)) {
+        currentNews = feed;
+        checkedAt = Date.now();
+      }
+      return feed;
+    })().finally(() => { pendingNews = null; });
+    return pendingNews;
+  }
+
   async function news(container, { full = false, signal } = {}) {
     if (!container || signal?.aborted) return;
     if (spoilerFree()) {
@@ -7203,14 +7243,18 @@ html.parsing #main { visibility: hidden; }
     if (inline) {
       try { data = validatedNews(JSON.parse(inline.textContent)) || data; } catch {}
     }
+    if (SITE && currentNews && Date.now() - checkedAt < 5*MINUTE &&
+        (!data || Date.parse(currentNews.updatedAt) >= Date.parse(data.updatedAt))) {
+      renderNews(container, currentNews, full, !navigator.onLine);
+      return;
+    }
     if (data) renderNews(container, data, full, true);
     else container.replaceChildren(node('p', 'subtle', 'Загружаем новости…'));
     if (!SITE || signal?.aborted || navigator.onLine === false && data) {
       if (!data) renderNews(container, null, full);
       return;
     }
-    const remote = (primary && await getNews(primary, signal)) ||
-      (!data || !primary ? await getNews(SITE.base + 'data/news.json', signal) : null);
+    const remote = await refreshNews(primary, !!data);
     if (signal?.aborted || !container.isConnected || spoilerFree()) return;
     if (remote && (remote.items.length || !data) && (!data || Date.parse(remote.updatedAt) >= Date.parse(data.updatedAt))) {
       // Only a fully validated, at least equally recent snapshot replaces the local copy.

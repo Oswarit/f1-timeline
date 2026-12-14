@@ -6455,6 +6455,8 @@ const ProvBar = {
 
 // Keep detailed provenance and secondary links within one keyboard-accessible disclosure.
 {
+  const allNews = document.querySelector('#homeNewsBlock [data-feature-link="news"]');
+  if (allNews) allNews.textContent = 'Все новости';
   const foot = document.querySelector('footer');
   const help = document.createElement('details');
   help.className = 'source-tools';

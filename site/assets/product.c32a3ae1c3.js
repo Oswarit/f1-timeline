@@ -520,7 +520,7 @@
         : data.items;
       list.replaceChildren();
       const used = new Set();
-      for (const item of rankedNews(visible).slice(0, full ? 60 : 3)) {
+      for (const item of rankedNews(visible).slice(0, full ? 60 : 2)) {
         const row = node('li');
         const href = node('a', '', item.title);
         href.href = item.url;
@@ -545,10 +545,11 @@
         row.append(body);
         body.append(href);
         const date = new Date(item.publishedAt).toLocaleString('ru-RU', { dateStyle: 'medium', timeStyle: 'short' });
-        const timestamp = node('time', '', item.publishedAt.length===10 ? new Date(item.publishedAt).toLocaleDateString('ru-RU',{timeZone:'UTC'}) : date);
+        const timestamp = node('time', '', !full ? new Date(item.publishedAt).toLocaleDateString('ru-RU',{day:'numeric',month:'short',timeZone:'UTC'}) : item.publishedAt.length===10 ? new Date(item.publishedAt).toLocaleDateString('ru-RU',{timeZone:'UTC'}) : date);
         timestamp.dateTime = item.publishedAt;
         const metadata = node('small', 'subtle');
-        metadata.append(item.source + ' · ', timestamp, ' · ' + labels[item.kind]);
+        metadata.append(item.source + ' · ', timestamp);
+        if (full || item.kind==='rumour') metadata.append(' · ' + labels[item.kind]);
         if (illustrated) metadata.append(' · Архивное фото');
         body.append(metadata);
         list.append(row);
@@ -567,6 +568,22 @@
     container.append(list);
   }
 
+  // One snapshot shared by both screens. Unmounting one view doesn't cancel the other.
+  let checkedAt = 0, currentNews = null, pendingNews = null;
+  function refreshNews(primary, hasData) {
+    if (pendingNews) return pendingNews;
+    pendingNews = (async () => {
+      const feed = (primary && await getNews(primary)) ||
+        (!hasData || !primary ? await getNews(SITE.base + 'data/news.json') : null);
+      if (feed && (feed.items.length || !hasData)) {
+        currentNews = feed;
+        checkedAt = Date.now();
+      }
+      return feed;
+    })().finally(() => { pendingNews = null; });
+    return pendingNews;
+  }
+
   async function news(container, { full = false, signal } = {}) {
     if (!container || signal?.aborted) return;
     if (spoilerFree()) {
@@ -582,14 +599,18 @@
     if (inline) {
       try { data = validatedNews(JSON.parse(inline.textContent)) || data; } catch {}
     }
+    if (SITE && currentNews && Date.now() - checkedAt < 5*MINUTE &&
+        (!data || Date.parse(currentNews.updatedAt) >= Date.parse(data.updatedAt))) {
+      renderNews(container, currentNews, full, !navigator.onLine);
+      return;
+    }
     if (data) renderNews(container, data, full, true);
     else container.replaceChildren(node('p', 'subtle', 'Загружаем новости…'));
     if (!SITE || signal?.aborted || navigator.onLine === false && data) {
       if (!data) renderNews(container, null, full);
       return;
     }
-    const remote = (primary && await getNews(primary, signal)) ||
-      (!data || !primary ? await getNews(SITE.base + 'data/news.json', signal) : null);
+    const remote = await refreshNews(primary, !!data);
     if (signal?.aborted || !container.isConnected || spoilerFree()) return;
     if (remote && (remote.items.length || !data) && (!data || Date.parse(remote.updatedAt) >= Date.parse(data.updatedAt))) {
       // Only a fully validated, at least equally recent snapshot replaces the local copy.

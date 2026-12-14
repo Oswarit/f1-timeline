@@ -6,5 +6,5 @@ class Preview(SimpleHTTPRequestHandler):
     def translate_path(self,path):
         return super().translate_path(urlsplit(path).path.removeprefix('/f1-timeline'))
 if __name__=='__main__':
-    print('http://127.0.0.1:8098/f1-timeline/news/')
+    print('http://127.0.0.1:8098/f1-timeline/')
     ThreadingHTTPServer(('127.0.0.1',8098),partial(Preview,directory=str(Path(__file__).parent/'site'))).serve_forever()
