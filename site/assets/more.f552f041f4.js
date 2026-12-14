@@ -534,6 +534,58 @@ function populateCircuitFilters() {
   if ($('#circuitImageCount')) $('#circuitImageCount').textContent = `${imgPct}%`;
 }
 
+function mountCatalogView(id){
+  const root = document.getElementById('catalogViews');
+  if (!root) return;
+  const scene = root.querySelector('#circuitScene');
+  const map = root.querySelector('#circuitDiagram');
+  const status = root.querySelector('[role=status]');
+  const [three, flat] = root.querySelectorAll('[data-catalog-mode]');
+  const motion = matchMedia('(prefers-reduced-motion: reduce)');
+  function diagram(message = ''){
+    scene.replaceChildren();
+    scene.hidden = true;
+    map.hidden = false;
+    three.setAttribute('aria-pressed','false');
+    flat.setAttribute('aria-pressed','true');
+    status.textContent = message;
+  }
+  async function render(){
+    if (motion.matches) {
+      three.disabled = true;
+      return diagram('Уменьшение движения включено. Показана схема.');
+    }
+    if (!scene.hidden) return;
+    GhostLap.stop(map.querySelector('#circuitViewport'),true);
+    scene.innerHTML = yasPoster(id, true);
+    scene.hidden = false;
+    map.hidden = true;
+    three.setAttribute('aria-pressed','true');
+    flat.setAttribute('aria-pressed','false');
+    status.textContent = 'Загрузка 3D…';
+    const host = scene.querySelector('.yas-cover');
+    const fail = () => {
+      if(host.isConnected) diagram('3D недоступно. Показана схема.');
+    };
+    try {
+      await yasModel(host,id);
+      if(!host.isConnected) return;
+      const canvas = host.querySelector('canvas');
+      if(!canvas) return fail();
+      canvas.addEventListener('webglcontextlost',fail,{once:true});
+      status.textContent = '';
+    } catch { fail(); }
+  }
+  three.onclick = render;
+  flat.onclick = () => diagram();
+  motion.addEventListener('change',()=>{
+    three.disabled = motion.matches;
+    if(motion.matches) diagram('Уменьшение движения включено. Показана схема.');
+    else status.textContent = '';
+  },{signal:window._modalAbortController.signal});
+  render();
+}
+
 async function showCircuit(id) {
   const winSeq = WinSeq.next();
   const canonId = TRACK_ALIASES[id] || id;
@@ -622,21 +674,43 @@ async function showCircuit(id) {
     </div>
   `;
 
+  const canModel = !!TRACK_OUTLINES[canonId]?.path && !!TRACK_REGISTRY[canonId];
+  const visual = !canModel ? svgContent : `
+    <div id="catalogViews">
+      <style>
+        #catalogViews [hidden]{display:none!important}
+        #catalogViews .catalog-mode{display:flex;gap:4px;padding:3px;margin:0 auto 12px;width:fit-content;background:#101b2c;border:1px solid #33465e;border-radius:14px}
+        #catalogViews .catalog-mode button{font:600 14px system-ui;min-height:44px;min-width:88px;border-radius:11px;border:0;background:transparent;color:#c1d0df;cursor:pointer}
+        #catalogViews .catalog-mode button[aria-pressed=true]{color:#10202a;background:#9eedee}
+        #catalogViews .catalog-mode button:disabled{opacity:.55;cursor:default}
+        #catalogViews .catalog-mode button:focus-visible{outline:2px solid #ffaa74;outline-offset:2px}
+        #catalogViews [role=status]:not(:empty){font-size:13px;text-align:center;padding:8px}
+        #circuitScene .yas-cover{border-radius:14px;margin-bottom:12px}
+      </style>
+      <div class="catalog-mode" role="group" aria-label="Вид трассы">
+        <button type="button" aria-pressed="false" aria-controls="circuitScene" data-catalog-mode="3d">3D</button>
+        <button type="button" aria-pressed="true" aria-controls="circuitDiagram" data-catalog-mode="flat">Схема</button>
+      </div>
+      <div role="status" aria-live="polite"></div>
+      <div id="circuitScene" hidden></div>
+      <div id="circuitDiagram">${svgContent}</div>
+    </div>`;
   const modalBody = `
     <div class="modal-tabs" role="tablist">
-      <button class="modal-tab active" role="tab" data-pane="track">Схема</button>
+      <button class="modal-tab active" role="tab" data-pane="track">Трасса</button>
       <button class="modal-tab" role="tab" data-pane="telemetry">Телеметрия</button>
       <button class="modal-tab" role="tab" data-pane="history">История Гран-при</button>
     </div>
 
     <section class="modal-pane" data-pane="track" id="mTabTrackView">
+      ${canModel ? visual : ''}
       <div class="stat-grid" style="margin-bottom:16px">
         <div class="stat"><b>${entry.turns}</b><span>поворотов</span></div>
         <div class="stat"><b>${entry.lengthKm} км</b><span>длина круга</span></div>
         <div class="stat"><b>${esc(entry.firstGpYear || '—')}</b><span>первый Гран-при F1</span></div>
         <div class="stat"><b>${entry.drsZones || '—'}</b><span>зоны DRS</span></div>
       </div>
-      ${svgContent}
+      ${!canModel ? visual : ''}
       ${recordsCardHtml}
       ${weatherCardHtml}
       ${turnsListHtml}
@@ -690,6 +764,7 @@ async function showCircuit(id) {
     telemetry: () => loadCircuitTelemetry(canonId),
     history: () => loadCircuitHistoryUI(canonId)
   });
+  if (canModel) mountCatalogView(canonId);
 }
 
 async function circuitRaces(canonId) {
@@ -1244,7 +1319,7 @@ async function yasModel(host,id='yas_marina'){
   if(!window.F1Model2026){
     if(!modelRequest2026)modelRequest2026=new Promise(resolve=>{
       const script=document.createElement('script');
-      script.src=(window.__F1_SITE?.root||'./')+'assets/circuits/model.44e7eec69d.js';
+      script.src=(window.__F1_SITE?.root||'./')+'assets/circuits/model.c668561541.js';
       script.onload=resolve;
       script.onerror=()=>{modelRequest2026=null;script.remove();resolve()};
       document.head.appendChild(script);
@@ -1257,7 +1332,7 @@ async function yasModel(host,id='yas_marina'){
 // OpenF1 session 11436 supplies team colours and independently confirms car 3 lap 36.
 // No additional fetch. Each sort is a separate statistic, not a reconstruction of lap 36.
 const yasArchive = [{"code": "HAD", "name": "Hadjar", "team": "Red Bull", "start": 1, "pace": 7, "time": "1:28.109", "colour": "4781D7"}, {"code": "ANT", "name": "Antonelli", "team": "Mercedes", "start": 2, "pace": 8, "time": "1:28.226", "colour": "00D7B6"}, {"code": "RUS", "name": "Russell", "team": "Mercedes", "start": 3, "pace": 3, "time": "1:27.850", "colour": "00D7B6"}, {"code": "VER", "name": "Verstappen", "team": "Red Bull", "start": 4, "pace": 1, "time": "1:27.335", "colour": "4781D7"}, {"code": "PIA", "name": "Piastri", "team": "McLaren", "start": 5, "pace": 6, "time": "1:28.070", "colour": "F47600"}, {"code": "HAM", "name": "Hamilton", "team": "Ferrari", "start": 6, "pace": 2, "time": "1:27.508", "colour": "ED1131"}, {"code": "NOR", "name": "Norris", "team": "McLaren", "start": 7, "pace": 4, "time": "1:27.949", "colour": "F47600"}, {"code": "LEC", "name": "Leclerc", "team": "Ferrari", "start": 8, "pace": 5, "time": "1:27.970", "colour": "ED1131"}, {"code": "LIN", "name": "Lindblad", "team": "RB", "start": 9, "pace": 0, "time": null, "colour": "6C98FF"}, {"code": "LAW", "name": "Lawson", "team": "RB", "start": 10, "pace": 17, "time": "1:29.659", "colour": "6C98FF"}, {"code": "GAS", "name": "Gasly", "team": "Alpine", "start": 11, "pace": 19, "time": "1:30.027", "colour": "00A1E8"}, {"code": "HUL", "name": "Hülkenberg", "team": "Audi", "start": 12, "pace": 12, "time": "1:28.816", "colour": "F50537"}, {"code": "COL", "name": "Colapinto", "team": "Alpine", "start": 13, "pace": 10, "time": "1:28.587", "colour": "00A1E8"}, {"code": "BEA", "name": "Bearman", "team": "Haas", "start": 14, "pace": 13, "time": "1:28.953", "colour": "9C9FA2"}, {"code": "SAI", "name": "Sainz", "team": "Williams", "start": 15, "pace": 15, "time": "1:29.357", "colour": "1868DB"}, {"code": "BOR", "name": "Bortoleto", "team": "Audi", "start": 16, "pace": 18, "time": "1:29.754", "colour": "F50537"}, {"code": "ALB", "name": "Albon", "team": "Williams", "start": 17, "pace": 9, "time": "1:28.532", "colour": "1868DB"}, {"code": "CAM", "name": "Camara", "team": "Haas", "start": 18, "pace": 11, "time": "1:28.799", "colour": "9C9FA2"}, {"code": "ALO", "name": "Alonso", "team": "Aston Martin", "start": 19, "pace": 14, "time": "1:29.172", "colour": "229971"}, {"code": "STR", "name": "Stroll", "team": "Aston Martin", "start": 20, "pace": 16, "time": "1:29.479", "colour": "229971"}, {"code": "BOT", "name": "Bottas", "team": "Cadillac", "start": 21, "pace": 21, "time": "1:31.568", "colour": "909090"}, {"code": "PER", "name": "Pérez", "team": "Cadillac", "start": 22, "pace": 20, "time": "1:30.157", "colour": "909090"}];
-function yasPoster(id='yas_marina'){
+function yasPoster(id='yas_marina',catalog=false){
   const track=TRACK_OUTLINES[id], isYas=id==='yas_marina';
   const display={
     albert_park:'Мельбурн',shanghai:'Шанхай',suzuka:'Сузука',miami:'Майами',villeneuve:'Монреаль',
@@ -1334,7 +1409,7 @@ function yasPoster(id='yas_marina'){
 @media(max-width:750px){.yas-stage{margin-top:8px;padding:0}.yas-stage .yas-tag{padding:1px 5px}.yas-tools{margin:4px 0}.yas-stage .yas-tag{line-height:1}.yas-stage{overflow:visible}.yas-stage.yas-close{overflow:hidden}}
 </style>
     <div class="yas-cover" data-circuit-model="${esc(id)}">
-      <div class="yas-meta" style="min-width:0;overflow-wrap:anywhere"><span>${esc(heading)} &nbsp; / &nbsp; 2026</span><strong>${esc(display[id]||registry.country)}</strong><span>${meta}</span></div>
+      <div class="yas-meta" style="min-width:0;overflow-wrap:anywhere"><span>${esc(heading)}${catalog?'':' &nbsp; / &nbsp; 2026'}</span><strong>${esc(display[id]||registry.country)}</strong><span>${meta}</span></div>
       <svg role="img" aria-label="Контур трассы по телеметрии OpenF1" viewBox="${isYas?'-36 78 532 286':track.viewBox}"><g transform="${isYas?'rotate(110 250 246)':''}">
         <defs>
           <linearGradient id="yas-ink" x2="95%" y2="65%"><stop stop-color="#ffac84"/><stop offset=".46" stop-color="#fff5ec"/><stop offset="1" stop-color="#76faff"/></linearGradient>

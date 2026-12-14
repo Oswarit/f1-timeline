@@ -767,5 +767,7 @@ window.F1Model2026=function(host,id){
     });
     const modal=document.getElementById('modalBody');
     if(modal?.contains(host))observer.observe(modal,{childList:true});
+    // A view change may remove the scene while the circuit modal stays open.
+    if(host.parentElement?.id==='circuitScene')observer.observe(host.parentElement,{childList:true});
   }catch{clean()}
 };
