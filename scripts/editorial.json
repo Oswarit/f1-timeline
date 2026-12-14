@@ -1,0 +1,26 @@
+[
+  {
+    "title": "Фред Вассёр ушёл с поста руководителя Ferrari",
+    "source": "Formula 1",
+    "kind": "official",
+    "url": "https://www.formula1.com/en/latest/article/ferrari-announce-shock-resignation-of-fred-vasseur-as-team-principal.6sDbGd3CnEIpptINL4jMUw",
+    "publishedAt": "2026-12-14T09:34:00Z",
+    "story": "vasseur-exit"
+  },
+  {
+    "title": "Aston Martin прекратила сотрудничество с Ondas",
+    "source": "Sky News",
+    "kind": "media",
+    "url": "https://news.sky.com/story/aston-martin-f1-team-ends-relationship-with-ondas-inc-company-making-israeli-attack-drone-13623581",
+    "publishedAt": "2026-12-14T04:34:00Z",
+    "story": "ondas-end"
+  },
+  {
+    "title": "Джонатан Уитли возглавит Aston Martin с 1 января",
+    "source": "Aston Martin",
+    "kind": "official",
+    "url": "https://www.astonmartinf1.com/api/news/announcement/aston-martin-aramco-welcomes-jonathan-wheatley-as-team-principal",
+    "publishedAt": "2026-12-10",
+    "story": "wheatley-arrival"
+  }
+]

@@ -15,3 +15,15 @@
 .product-news-list a { font-weight: 650; color: inherit; text-decoration: underline; text-underline-offset: .15em; }
 .product-news-list small { display: block; margin-top: .2em; }
 .product-news-filter { display: inline-flex; align-items: center; gap: .4em; }
+.product-news-list li {padding:16px 0}
+.product-news-list .has-photo {display:grid;grid-template-columns:clamp(110px,21vw,285px) minmax(0,1fr);align-items:center;gap:clamp(12px,2vw,24px)}
+.product-news-list .editorial-img {width:100%;aspect-ratio:1.75;object-fit:cover;object-position:50% 48%;border-radius:8px}
+.product-news-list .editorial-img[alt*="Вассёр"]{object-position:50% 15%}
+.product-news-list a {text-decoration:none;font-size:clamp(16px,1.5vw,20px);line-height:1.3}
+.product-news-list a:is(:hover,:focus-visible) {text-decoration:underline}
+.product-news-list small {margin-top:7px;line-height:1.4;font-size:13px}
+.feed-warning {font-weight:600; color:var(--text)}
+@media(max-width:600px){
+ .product-news-list .has-photo {grid-template-columns:minmax(0,1fr);gap:10px}
+ .product-news-list .editorial-img {aspect-ratio:2.1}
+}
