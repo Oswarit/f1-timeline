@@ -1244,7 +1244,7 @@ async function yasModel(host,id='yas_marina'){
   if(!window.F1Model2026){
     if(!modelRequest2026)modelRequest2026=new Promise(resolve=>{
       const script=document.createElement('script');
-      script.src=(window.__F1_SITE?.root||'./')+'assets/circuits/model.97fb1d5013.js';
+      script.src=(window.__F1_SITE?.root||'./')+'assets/circuits/model.44e7eec69d.js';
       script.onload=resolve;
       script.onerror=()=>{modelRequest2026=null;script.remove();resolve()};
       document.head.appendChild(script);
