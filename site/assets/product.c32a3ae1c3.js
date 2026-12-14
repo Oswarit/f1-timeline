@@ -2,7 +2,7 @@
   'use strict';
 
   const PREDICTIONS_KEY = 'f1tl:predictions:v1';
-  const NEWS_KEY = 'f1tl:news:v1';
+  const NEWS_KEY = 'f1tl:news:v2';
   const MINUTE = 60_000;
   const DAY = 24 * 60 * MINUTE;
   const fields = [
@@ -429,7 +429,7 @@
   const labels = { official: 'Официально', media: 'СМИ', rumour: 'Неподтверждено' };
 
   function validatedNews(data) {
-    if (data?.version !== 1 || !Number.isFinite(Date.parse(data.updatedAt)) ||
+    if (data?.version !== 2 || !Number.isFinite(Date.parse(data.updatedAt)) ||
         !Array.isArray(data.items) || data.items.length > 60) return null;
     const seen = new Set();
     const valid = data.items.every(item => {
@@ -573,7 +573,9 @@
   function refreshNews(primary, hasData) {
     if (pendingNews) return pendingNews;
     pendingNews = (async () => {
-      const feed = (primary && await getNews(primary)) ||
+      // The hourly branch can still serve the old single-source edition after deploy.
+      const published = primary && await getNews(primary);
+      const feed = published?.items.length ? published :
         (!hasData || !primary ? await getNews(SITE.base + 'data/news.json') : null);
       if (feed && (feed.items.length || !hasData)) {
         currentNews = feed;

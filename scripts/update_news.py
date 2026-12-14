@@ -17,7 +17,6 @@ SOURCE = "Formula1News.co.uk"
 RSS_URL = "https://formula1news.co.uk/feed/"
 FEEDS = {SOURCE: RSS_URL, "Autosport": "https://www.autosport.com/rss/feed/f1/"}
 MAX_RSS_BYTES = 2 * 1024 * 1024
-MAX_PER_SOURCE = 20
 HOSTS = {
     "Autosport": {"www.autosport.com", "autosport.com"},
     "Formula 1": {"www.formula1.com"},
@@ -137,9 +136,9 @@ def make_snapshot(incoming, previous, now):
     limited = limited[:60]
     if not limited:
         raise ValueError("No current news")
-    if limited == prior:
+    if limited == prior and previous.get("version") == 2:
         return previous
-    return {"version": 1, "updatedAt": now.isoformat(timespec="seconds").replace("+00:00", "Z"), "items": limited}
+    return {"version": 2, "updatedAt": now.isoformat(timespec="seconds").replace("+00:00", "Z"), "items": limited}
 
 
 def write_atomic(path, snapshot):

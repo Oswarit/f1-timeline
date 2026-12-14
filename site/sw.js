@@ -56,7 +56,7 @@ async function cacheFirst(req, cacheName, { allowPrevious = false } = {}) {
 }
 
 async function versionedAsset(req) {
-  const stored = await caches.match(req, { cacheName: C_SHELL });
+  const stored = await caches.match(req, { cacheName: C_SHELL }) ?? await caches.match(req);
   return stored || cacheFirst(req, C_SHELL);
 }
 
