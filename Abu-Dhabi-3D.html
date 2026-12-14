@@ -1,0 +1,314 @@
+<!doctype html><html lang="ru"><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Гран-при Абу-Даби · F1 Timeline</title><style>body{background:#060a12;color:#eee;font:16px system-ui;margin:clamp(8px,3vw,30px) auto;padding:0 10px;max-width:860px}header{font-weight:700;margin-bottom:16px;letter-spacing:1px}footer{font-size:12px;color:#a6bad1}button{font-family:inherit}</style><header>F1 TIMELINE &nbsp; / &nbsp; 23</header><main id="yas-story"></main><footer>Тестовая версия · Архив Гран-при Абу-Даби 2026 · Контур по данным OpenF1</footer><script>const esc=x=>String(x).replaceAll('&','&amp;').replaceAll('<','&lt;');const TRACK_OUTLINES={"yas_marina": {"path": "M218 283l92 -13l6 -3l3 -8l0 -10l-3 -19l-6 -20l-5 -8l-10 -8l-25 -8l-10 -11l-3 -8l-1 -11l6 -46l-2 -39l-6 -43l-5 -9l-7 -2l-7 5l-4 8l-15 49l-73 225l-2 10l0 8l3 4l11 -1l5 3l7 25l6 12l9 14l9 10l59 48l24 17l23 12l46 17l5 0l9 -3l4 -5l2 -9l-2 -9l-3 -6l-10 -8l-65 -7l-19 -10l-12 -12l-6 -17l0 -10l2 -7l4 -2l18 -3l4 -3l3 -5l0 -16l-4 -6l-4 -4l-7 -2l-6 1l-50 7l-13 -4l-5 -4l-15 -26l-3 -9l1 -12l1 -3l5 -2l41 -4z", "viewBox": "-169.4 -9.3 838.9 512.6"}};
+
+// A single lit WebGL mesh. Local, illustrative scenery; telemetry-derived centreline.
+function yasModel(host){
+  if(matchMedia('(prefers-reduced-motion: reduce)').matches)return;
+  const canvas=document.createElement('canvas'), panel=document.createElement('div');
+  const gl=canvas.getContext('webgl',{antialias:true,preserveDrawingBuffer:true});
+  if(!gl)return;
+  let frame=0, angle=-8, dead=false;
+  function clean(){
+    if(dead)return;
+    dead=true;
+    cancelAnimationFrame(frame);
+    panel.remove();
+    host.classList.remove('yas-live');
+    gl.getExtension('WEBGL_lose_context')?.loseContext();
+  }
+  canvas.addEventListener('webglcontextlost',clean,{once:true});
+  try{
+    const verts=[];
+    function tri(a,b,c,rgb,k=1){
+      for(const p of [a,b,c])verts.push(...p,(rgb>>16)*k/255,((rgb>>8)&255)*k/255,(rgb&255)*k/255);
+    }
+    function quad(a,b,c,d,rgb,k=1){tri(a,b,c,rgb,k);tri(a,c,d,rgb,k)}
+    function slab(pts,z,h,top,side=top){
+      const corners=pts.map(([x,y])=>[x,y,z+h]);
+      corners.forEach((a,i)=>{
+        const b=corners[(i+1)%pts.length];
+        if(i>0&&i<pts.length-1)tri(corners[0],a,b,top);
+        if(h){
+          const dx=b[0]-a[0],dy=b[1]-a[1];
+          quad(a,b,[b[0],b[1],z],[a[0],a[1],z],side,.54+.32*(.7*dx-.6*dy)/(Math.hypot(dx,dy)||1));
+        }
+      });
+    }
+    function block(x,y,z,w,d,h,colour,t=0,side=colour){
+      const c=Math.cos(t),s=Math.sin(t);
+      slab([[-1,-1],[1,-1],[1,1],[-1,1]].map(([u,v])=>
+        [x+(w*u*c-d*v*s)/2,y+(w*u*s+d*v*c)/2]),z,h,colour,side);
+    }
+    const path=host.querySelector('#yas-lap'),length=path.getTotalLength(),line=[],count=520,phi=110*Math.PI/180;
+    if(!(length>0))throw Error('Missing track');
+    for(let i=0;i<count;i++){
+      const p=path.getPointAtLength(i*length/count),x=p.x-250,y=p.y-246;
+      line.push([20+x*Math.cos(phi)-y*Math.sin(phi),25+x*Math.sin(phi)+y*Math.cos(phi)]);
+    }
+    function ribbon(width,z,top,side){
+      const pairs=line.map(([x,y],i)=>{
+        const a=line[(i+count-1)%count],b=line[(i+1)%count],norm=width/Math.hypot(b[0]-a[0],b[1]-a[1]);
+        const u=(b[1]-a[1])*norm,v=(a[0]-b[0])*norm;
+        return [[x-u,y-v,z],[x+u,y+v,z]];
+      });
+      pairs.forEach(([a,b],i)=>{
+        const [c,d]=pairs[(i+1)%count];
+        quad(a,b,d,c,typeof top==='function'?top(i):top);
+        if(side)for(const [p,q] of [[a,c],[b,d]])quad(p,q,[q[0],q[1],0],[p[0],p[1],0],side);
+      });
+    }
+    const island=[[-277,26],[-219,-53],[-96,-122],[0,-142],[67,-120],[260,34],[274,78],[247,143],[121,139],[-207,106],[-267,78]];
+    slab(island,-26,10,0x243450,0x213553);
+    slab(island,-16,1.8,0x9fdfff,0x57b9ff);
+    slab(island,-14.2,14.2,0x253750,0x314866);
+    slab([[-183,26],[-148,-12],[-124,-12],[-115,21],[-51,38],[-46,67],[-67,99],[-177,91],[-207,74]],.12,0,0x077999);
+    slab([[-177,33],[-151,-4],[-131,-4],[-120,25],[-57,43],[-55,66],[-72,91],[-172,86],[-196,71]],.2,0,0x075779);
+    for(let i=0;i<9;i++){
+      const x=-171+i*12;
+      block(x,63,.35,1.7,30,.8,0xc3ac91,.13);
+      for(let j=0;j<2;j++){
+        const y=54+j*14;
+        block(x+5,y,1,5,10,2,0xcbd6e6,.13);
+        block(x+5,y,3,3,4,1.5,0xfef5dc,.13);
+      }
+    }
+    block(-123,78,1,117,3,1.2,0xeed4b4,.06);
+    function stand(x,y,a,n){
+      const put=(u,v,z,w,d,h,c)=>block(x+u*Math.cos(a)-v*Math.sin(a),y+u*Math.sin(a)+v*Math.cos(a),z,w,d,h,c,a);
+      put(0,0,.2,n*11+4,18,1,0x526581);
+      for(let j=0;j<5;j++)put(0,5-j*2.7,1,n*11,2.7,2+j*1.6,j%2?0x739bb5:0x355f87);
+      for(let j=0;j<n;j++){
+        const u=(j-(n-1)/2)*11;
+        put(u,-6,1,1.5,1.5,14,0xcadeec);
+        put(u,-2,14,10.5,16,1.4,j%2?0xffbe87:0xffdca1);
+        put(u,6,14,10.5,1,1.5,0xfffcde);
+      }
+    }
+    stand(-34,3,1.77,7);stand(100,30,.64,6);stand(-177,-50,-.59,6);stand(149,105,.27,6);
+    for(let j=0;j<10;j++){
+      const x=18-j*1.95,y=-47+9.3*j;
+      block(x,y,.5,9.3,12,10,0x9dacce,1.778,0x50729a);
+      block(x,y,10.5,9.3,12,1.25,0xffd895,1.778);
+      block(x,y,12,8.5,10,2,0x3e6081,1.778);
+      block(x,y,14,9,13,1.5,0xe3edfd,1.778);
+    }
+    ribbon(11,1,0x345775);ribbon(7.7,2,0x0b1628,0x172b47);
+    ribbon(6,4,i=>i<130?0xff8052:i<325?0x48ceff:0x40e1ca,0x0885ab);
+    ribbon(4.4,4.2,0x172437);ribbon(2.4,4.45,0xfff6df);
+    for(let i=0;i<count;i+=16){
+      const [x,y]=line[i],[u,v]=line[(i+1)%count],a=Math.atan2(v-y,u-x);
+      const X=x+10*Math.sin(a),Y=y-10*Math.cos(a);
+      block(X,Y,.2,.9,.9,12,0x90abc7);block(X,Y,12.2,3.8,1.7,1.8,0xffedc4,a);
+    }
+    for(const x of [-14,6])block(x,-18,0,1.7,2,14,0xb2c2d5);
+    block(-4,-18,14,22,3,4,0xff593f);
+    const program=gl.createProgram();
+    function shader(type,src){
+      const sh=gl.createShader(type);
+      gl.shaderSource(sh,src);gl.compileShader(sh);
+      if(!gl.getShaderParameter(sh,gl.COMPILE_STATUS))throw Error('Shader');
+      gl.attachShader(program,sh);gl.deleteShader(sh);
+    }
+    shader(gl.VERTEX_SHADER,`
+      attribute vec3 pos,col;
+      uniform vec2 rotation;
+      varying vec3 ink;
+      void main(){
+        float x=dot(pos.xy,vec2(rotation.x,-rotation.y));
+        float y=dot(pos.xy,rotation.yx);
+        float z=pos.z;
+        gl_Position=vec4(x/310.,(-y*.745+z*.667)/163.,-(y*.667+z*.745)/380.,1.);
+        ink=col*(.92+.08*cos(x*.02)+.10*smoothstep(-100.,80.,y))
+            + vec3(.02,.05,.09)*(1.-smoothstep(-170.,80.,y));
+      }`);
+    shader(gl.FRAGMENT_SHADER,'precision mediump float; varying vec3 ink; void main(){gl_FragColor=vec4(ink,1.);}');
+    gl.linkProgram(program);
+    if(!gl.getProgramParameter(program,gl.LINK_STATUS))throw Error('Link');
+    gl.useProgram(program);
+    const data=gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER,data);
+    gl.bufferData(gl.ARRAY_BUFFER,new Float32Array(verts),gl.STATIC_DRAW);
+    for(const [name,offset] of [['pos',0],['col',12]]){
+      const location=gl.getAttribLocation(program,name);
+      gl.enableVertexAttribArray(location);
+      gl.vertexAttribPointer(location,3,gl.FLOAT,false,24,offset);
+    }
+    const rot=gl.getUniformLocation(program,'rotation');
+    canvas.width=1240;canvas.height=652;
+    gl.viewport(0,0,canvas.width,canvas.height);gl.enable(gl.DEPTH_TEST);
+    canvas.setAttribute('aria-label','Яс-Марина: повернуть стрелками, Home для сброса');
+    canvas.setAttribute('role','slider');canvas.tabIndex=0;
+    canvas.setAttribute('aria-valuemin','-22');canvas.setAttribute('aria-valuemax','12');
+    function draw(){
+      frame=0;if(dead)return;
+      gl.clear(gl.COLOR_BUFFER_BIT|gl.DEPTH_BUFFER_BIT);
+      gl.uniform2f(rot,Math.cos(angle*Math.PI/180),Math.sin(angle*Math.PI/180));
+      gl.drawArrays(gl.TRIANGLES,0,verts.length/6);
+      canvas.setAttribute('aria-valuenow',String(angle));
+    }
+    function set(value){
+      angle=Math.max(-22,Math.min(12,Math.round(value)));
+      if(!frame)frame=requestAnimationFrame(draw);
+    }
+    let drag;
+    canvas.onpointerdown=e=>{
+      if(!e.isPrimary || e.button!==0)return;
+      canvas.setPointerCapture(e.pointerId);drag=[e.clientX,angle,e.pointerId];
+    };
+    canvas.onpointermove=e=>{if(drag&&drag[2]===e.pointerId)set(drag[1]+(e.clientX-drag[0])*.18)};
+    canvas.onlostpointercapture=canvas.onpointerup=canvas.onpointercancel=()=>{drag=null};
+    canvas.onkeydown=e=>{
+      const key={ArrowLeft:angle-4,ArrowRight:angle+4,Home:-8,End:12}[e.key];
+      if(key!==undefined){e.preventDefault();e.stopPropagation();set(key)}
+    };
+    panel.className='yas-scene';
+    panel.innerHTML='<div class="yas-tools"><button aria-label="Повернуть влево" type="button">←</button><button type="button">Исходный ракурс</button><button aria-label="Повернуть вправо" type="button">→</button></div>';
+    panel.prepend(canvas);
+    panel.querySelectorAll('button').forEach((btn,i)=>btn.onclick=()=>set(i===1?-8:angle+6*(i-1)));
+    draw();
+    if(gl.getError()!==gl.NO_ERROR || gl.isContextLost())throw Error('Context');
+    host.append(panel);host.classList.add('yas-live');
+    const observer=new MutationObserver(()=>{
+      if(!host.isConnected){observer.disconnect();clean()}
+    });
+    const modal=document.getElementById('modalBody');
+    if(modal?.contains(host))observer.observe(modal,{childList:true});
+  }catch{clean()}
+}
+
+// Local preview only. Grid and fastest-lap rankings: Jolpica 2026/23, archived in tests/fixtures.
+// OpenF1 session 11436 supplies team colours and independently confirms car 3 lap 36.
+// No additional fetch. Each sort is a separate statistic, not a reconstruction of lap 36.
+const yasArchive = [{"code": "HAD", "name": "Hadjar", "team": "Red Bull", "start": 1, "pace": 7, "time": "1:28.109", "colour": "4781D7"}, {"code": "ANT", "name": "Antonelli", "team": "Mercedes", "start": 2, "pace": 8, "time": "1:28.226", "colour": "00D7B6"}, {"code": "RUS", "name": "Russell", "team": "Mercedes", "start": 3, "pace": 3, "time": "1:27.850", "colour": "00D7B6"}, {"code": "VER", "name": "Verstappen", "team": "Red Bull", "start": 4, "pace": 1, "time": "1:27.335", "colour": "4781D7"}, {"code": "PIA", "name": "Piastri", "team": "McLaren", "start": 5, "pace": 6, "time": "1:28.070", "colour": "F47600"}, {"code": "HAM", "name": "Hamilton", "team": "Ferrari", "start": 6, "pace": 2, "time": "1:27.508", "colour": "ED1131"}, {"code": "NOR", "name": "Norris", "team": "McLaren", "start": 7, "pace": 4, "time": "1:27.949", "colour": "F47600"}, {"code": "LEC", "name": "Leclerc", "team": "Ferrari", "start": 8, "pace": 5, "time": "1:27.970", "colour": "ED1131"}, {"code": "LIN", "name": "Lindblad", "team": "RB", "start": 9, "pace": 0, "time": null, "colour": "6C98FF"}, {"code": "LAW", "name": "Lawson", "team": "RB", "start": 10, "pace": 17, "time": "1:29.659", "colour": "6C98FF"}, {"code": "GAS", "name": "Gasly", "team": "Alpine", "start": 11, "pace": 19, "time": "1:30.027", "colour": "00A1E8"}, {"code": "HUL", "name": "Hülkenberg", "team": "Audi", "start": 12, "pace": 12, "time": "1:28.816", "colour": "F50537"}, {"code": "COL", "name": "Colapinto", "team": "Alpine", "start": 13, "pace": 10, "time": "1:28.587", "colour": "00A1E8"}, {"code": "BEA", "name": "Bearman", "team": "Haas", "start": 14, "pace": 13, "time": "1:28.953", "colour": "9C9FA2"}, {"code": "SAI", "name": "Sainz", "team": "Williams", "start": 15, "pace": 15, "time": "1:29.357", "colour": "1868DB"}, {"code": "BOR", "name": "Bortoleto", "team": "Audi", "start": 16, "pace": 18, "time": "1:29.754", "colour": "F50537"}, {"code": "ALB", "name": "Albon", "team": "Williams", "start": 17, "pace": 9, "time": "1:28.532", "colour": "1868DB"}, {"code": "CAM", "name": "Camara", "team": "Haas", "start": 18, "pace": 11, "time": "1:28.799", "colour": "9C9FA2"}, {"code": "ALO", "name": "Alonso", "team": "Aston Martin", "start": 19, "pace": 14, "time": "1:29.172", "colour": "229971"}, {"code": "STR", "name": "Stroll", "team": "Aston Martin", "start": 20, "pace": 16, "time": "1:29.479", "colour": "229971"}, {"code": "BOT", "name": "Bottas", "team": "Cadillac", "start": 21, "pace": 21, "time": "1:31.568", "colour": "909090"}, {"code": "PER", "name": "Pérez", "team": "Cadillac", "start": 22, "pace": 20, "time": "1:30.157", "colour": "909090"}];
+function yasPoster(){
+  const track = TRACK_OUTLINES.yas_marina;
+  return `<style>.yas-cover,.yas-panel{box-sizing:border-box;color:#f9f8ff;background:#0c1323;font-family:inherit;text-align:left}
+.yas-cover{border-radius:14px 14px 0 0;position:relative;display:flex;align-items:center;justify-content:space-between;overflow:hidden;padding:0 4%;background:radial-gradient(ellipse at 87% 90%,#12718588,transparent 55%),radial-gradient(ellipse at 9% 85%,#9a413958,transparent 44%),linear-gradient(160deg,#121329,#1e2340 58%,#071224);min-height:148px}
+.yas-cover:before{content:'';position:absolute;inset:0;background:repeating-linear-gradient(0deg,#acced312 0 1px,transparent 1px 24px),repeating-linear-gradient(90deg,#acced312 0 1px,transparent 1px 24px);mask-image:linear-gradient(90deg,transparent,#000)}
+.yas-cover svg{position:relative;width:52%;height:auto;max-height:228px;margin:12px 0;overflow:visible}
+.yas-line{opacity:0;animation:yas-glint 2.4s ease-out 1}
+@keyframes yas-glint{0%{stroke-dashoffset:.1;opacity:0}15%,70%{opacity:1}100%{stroke-dashoffset:-.98;opacity:0}}
+@media(prefers-reduced-motion:reduce){.yas-line{animation:none}}
+.yas-meta{position:relative;display:grid;gap:12px;color:#c0cfdd;font-size:13px;font-variant-numeric:tabular-nums}
+.yas-meta span:first-child{letter-spacing:.15em;font-weight:650;font-size:11px;color:#ffb798}
+.yas-meta strong{font-size:clamp(28px,5.3vw,65px);line-height:1.04;letter-spacing:-.05em;color:white}
+.yas-panel{padding:0 4% 12px;border-radius:0 0 14px 14px;margin-bottom:20px}
+.yas-switch{display:flex;gap:12px;border-bottom:1px solid #283449}
+.yas-panel button{cursor:pointer;background:none;font:inherit;min-height:44px;border:0;border-bottom:2px solid transparent;color:#b8c5da;padding:0 5px;font-weight:600;font-size:14px;border-radius:0}
+.yas-panel button:focus-visible{outline:2px solid #ffbc9b;outline-offset:1px}
+.yas-panel button:hover{color:white}
+.yas-switch button[aria-pressed=true]{color:#8bf4f6;border-color:currentColor}
+.yas-caption{font-size:15px;line-height:1.4;padding:12px 0;min-height:42px;box-sizing:content-box}
+.yas-panel .yas-field{list-style:none;padding:0;margin:0;overflow:hidden;max-height:170px}
+.yas-panel .yas-expanded{max-height:none}
+.yas-field li{display:grid;grid-template-columns:37px 1fr auto;align-items:center;height:34px;margin:0;padding:0 8px;box-sizing:border-box;background:linear-gradient(90deg,color-mix(in srgb,var(--team) 16%,#0c1323),#111c30);border-left:3px solid var(--team);border-bottom:2px solid #0c1323;font-size:15px;font-variant-numeric:tabular-nums}
+.yas-field span,.yas-field small{color:#bfcee2;font-size:13px}
+.yas-source{display:inline-block;font-size:11px;color:#a6bad1;margin-left:12px}
+@media(max-width:600px){.yas-cover{display:block;padding:14px 5% 0}.yas-meta{gap:4px}.yas-cover svg{width:96%;height:135px;margin:8px 2%}.yas-switch{justify-content:space-between;gap:0}.yas-panel button{font-size:13px;padding:0 2px}.yas-caption{font-size:14px;min-height:60px}.yas-source{display:block;margin-left:0}.yas-field li{font-size:14px;grid-template-columns:29px 1fr auto}.yas-field small{font-size:12px}}
+@media(prefers-reduced-motion:reduce){#yas-story *,#yas-story *::before,#yas-story *::after,.yas-cover .yas-line{animation:none!important;transition:none!important}}
+.yas-cover.yas-live{display:grid;grid-template-columns:31% 69%;padding:0 2% 0 4%;background:radial-gradient(ellipse at 70% 40%,#204661,transparent 58%),radial-gradient(ellipse at 10% 100%,#422239,transparent 50%),#0a1121}
+.yas-live svg{position:absolute;visibility:hidden}
+.yas-live .yas-meta strong{font-size:clamp(28px,4.5vw,53px)}
+.yas-live .yas-meta:after{content:"3D  /  Окружение стилизовано";font-size:11px;color:#b1bfdb;margin-top:8px}
+.yas-scene{position:relative;min-width:0}
+.yas-scene canvas{width:100%;height:auto;display:block;cursor:grab;touch-action:pan-y;filter:drop-shadow(0 12px 9px #08071899)}
+.yas-scene canvas:active{cursor:grabbing}
+.yas-tools{display:flex;align-items:center;justify-content:center;position:relative}
+.yas-tools button{border:0;background:transparent;color:#a7ddeb;font:inherit;font-size:12px;min-width:44px;min-height:44px;cursor:pointer;padding:0 6px}
+.yas-tools button:not(:nth-child(2)){font-size:20px}
+.yas-tools button:hover{color:white;background:#7ccfff22}
+.yas-scene :focus-visible{outline:2px solid #ffe0af;outline-offset:-3px}
+@media(max-width:750px){
+.yas-cover.yas-live{display:block;padding:14px 0 0}.yas-live .yas-meta{padding:0 5%}
+.yas-live .yas-meta:after{margin-top:0}.yas-live .yas-meta strong{font-size:30px}
+}
+</style>
+    <div class="yas-cover">
+      <div class="yas-meta"><span>YAS MARINA &nbsp; / &nbsp; 2026</span><strong>Абу-Даби</strong><span>5,281 км &nbsp; · &nbsp; 16 поворотов</span></div>
+      <svg role="img" aria-label="Контур Яс-Марины по телеметрии OpenF1" viewBox="-36 78 532 286"><g transform="rotate(110 250 246)">
+        <defs>
+          <linearGradient id="yas-ink" x2="95%" y2="65%"><stop stop-color="#ffac84"/><stop offset=".46" stop-color="#fff5ec"/><stop offset="1" stop-color="#76faff"/></linearGradient>
+          <path id="yas-lap" d="${track.path}" pathLength="1"/>
+        </defs>
+        <g fill="none" stroke-linejoin="round" stroke-linecap="round">
+          <use href="#yas-lap" stroke="#55f2ff" opacity=".16" stroke-width="31"/>
+          <use href="#yas-lap" stroke="#060d21" stroke-width="22"/>
+          <use href="#yas-lap" stroke="url(#yas-ink)" stroke-width="11"/>
+          <use href="#yas-lap" class="yas-line" stroke="white" stroke-width="15" stroke-dasharray=".1 .9"/>
+        </g>
+        <circle cx="218" cy="283" r="13" stroke="white" stroke-width="5" fill="#ff6554"/>
+      </g></svg>
+    </div>`;
+}
+function yasMount(rows, fallback=false) {
+  const box = document.getElementById('yas-story');
+  if (!box) return;
+  box.innerHTML = yasPoster(); yasModel(box.querySelector('.yas-cover'));
+  const field = rows.map(r => {
+    const code = r.Driver?.code;
+    const a = yasArchive.find(x => x.code === code);
+    if (!a || (!r.position && r.status!=="DNF") || (!fallback && Number(r.grid) !== a.start)) return null;
+    return {...a, finish:Number(r.position), retired:['Retired','DNF','DSQ','DNS'].includes(r.status)};
+  });
+  if (field.length !== 22 || field.some(x => !x) ||
+      new Set(field.map(x => x.code)).size !== 22 ||
+      field.some(x => !Number.isInteger(x.finish)|| (x.finish<1 && !x.retired) || x.finish>22) ||
+      new Set(field.map(x => x.finish).filter(Boolean)).size !== field.filter(x => x.finish).length || field.filter(x=>x.finish).length < 3) return;
+  const fast = fallback || rows.some(r => r.Driver.code==='VER' && Number(r.FastestLap?.rank)===1 &&
+    Number(r.FastestLap.lap)===36 && r.FastestLap.Time?.time==='1:27.335');
+  const frames = [['start','Старт'], ...(fast ? [['pace','Быстрый круг']] : []), ['finish','Финиш']];
+  box.insertAdjacentHTML('beforeend', `<div class="yas-panel">
+    <div class="yas-switch" role="group" aria-label="Кадры гонки">${frames.map(([key,label]) =>
+      `<button type="button" data-yas="${key}">${label}</button>`).join('')}</div>
+    <div class="yas-caption" aria-live="polite"></div>
+    <ol class="yas-field" aria-label="Пилоты"></ol>
+    <button class="yas-all" type="button" aria-expanded="false">Все 22 пилота</button>
+    <div class="yas-source">Старт${fast?' и темп':''}: Jolpica · Финиш: ${fallback?'OpenF1':'Jolpica'}</div>
+    </div>`);
+  const list = box.querySelector('ol'), expand = box.querySelector('.yas-all');
+  let key = 'start', all = false;
+  const lanes = new Map(field.map(x => [x.code, document.createElement('li')]));
+  function paint(next) {
+    key = next;
+    const order = field.slice().sort((x,y) => (x[key] || 99) - (y[key] || 99));
+    const leader = order[0], gain = leader.start-1;
+    const caption = key==='start' ? 'Стартовая решётка. Первый ряд: '+leader.name+' и '+order[1].name+'.'
+      : key==='pace' ? 'На 36-м круге Ферстаппен показал 1:27.335. Ниже пилоты по лучшему времени, не по позиции на трассе.'
+      : 'Победил '+leader.name+(gain?' со стартовой позиции №'+leader.start:' с поула')+'. Вторая и третья позиции: '+order[1].name+' и '+order[2].name+'.';
+    box.querySelector('.yas-caption').textContent = caption;
+    box.querySelectorAll('[data-yas]').forEach(b => b.setAttribute('aria-pressed',String(b.dataset.yas===key)));
+    const prev = new Map([...list.children].map(el=>[el,el.getBoundingClientRect().top]));
+    const targets = order.map(x => {
+      const row = lanes.get(x.code);
+      row.getAnimations().forEach(a=>a.cancel());
+      const delta = x.start-x.finish;
+      const label = key==='start' ? x.team : key==='pace' ? x.time || 'Нет времени' :
+        x.retired ? 'Сход' : delta>0 ? '↑ '+delta : delta<0 ? '↓ '+(-delta) : '—';
+      row.style.setProperty('--team', '#'+x.colour);
+      row.innerHTML = `<span>${x[key] ? String(x[key]).padStart(2,'0') : '—'}</span><b>${esc(x.name)}</b><small>${esc(label)}</small>`;
+      return row;
+    });
+    list.replaceChildren(...targets);
+    list.classList.toggle('yas-expanded',all);
+    targets.forEach((row,i)=>row.setAttribute('aria-hidden',String(!all && i>=5)));
+    if (!matchMedia('(prefers-reduced-motion: reduce)').matches && prev.size && list.offsetHeight) {
+      const offsets=targets.map(el=>prev.get(el)-el.getBoundingClientRect().top);
+      targets.forEach((el,i)=>{
+        const dy=offsets[i];
+        if (dy && (all || i<5 || i+dy/34<5)) el.animate(
+          [{transform:'translateY('+dy+'px)',opacity:.46},{transform:'translateY(0)',opacity:1}],
+          {duration:520,easing:'cubic-bezier(.22,.75,.22,1)'});
+      });
+    }
+  }
+  box.querySelectorAll('[data-yas]').forEach(b=>b.onclick=()=>paint(b.dataset.yas));
+  expand.onclick=()=>{
+    all=!all;
+    expand.setAttribute('aria-expanded',String(all));
+    expand.textContent=all?'Свернуть до пяти':'Все 22 пилота';
+    paint(key);
+    if (!all) box.scrollIntoView({block:'nearest'});
+  };
+  paint(key);
+}
+
+yasMount([{"Driver": {"code": "VER"}, "position": "1", "grid": "4", "status": "Finished", "FastestLap": {"rank": "1", "lap": "36", "Time": {"time": "1:27.335"}}}, {"Driver": {"code": "PIA"}, "position": "2", "grid": "5", "status": "Finished", "FastestLap": {"rank": "6", "lap": "37", "Time": {"time": "1:28.070"}}}, {"Driver": {"code": "ANT"}, "position": "3", "grid": "2", "status": "Finished", "FastestLap": {"rank": "8", "lap": "46", "Time": {"time": "1:28.226"}}}, {"Driver": {"code": "RUS"}, "position": "4", "grid": "3", "status": "Finished", "FastestLap": {"rank": "3", "lap": "40", "Time": {"time": "1:27.850"}}}, {"Driver": {"code": "NOR"}, "position": "5", "grid": "7", "status": "Finished", "FastestLap": {"rank": "4", "lap": "33", "Time": {"time": "1:27.949"}}}, {"Driver": {"code": "HAM"}, "position": "6", "grid": "6", "status": "Finished", "FastestLap": {"rank": "2", "lap": "44", "Time": {"time": "1:27.508"}}}, {"Driver": {"code": "LEC"}, "position": "7", "grid": "8", "status": "Finished", "FastestLap": {"rank": "5", "lap": "45", "Time": {"time": "1:27.970"}}}, {"Driver": {"code": "HAD"}, "position": "8", "grid": "1", "status": "Finished", "FastestLap": {"rank": "7", "lap": "40", "Time": {"time": "1:28.109"}}}, {"Driver": {"code": "GAS"}, "position": "9", "grid": "11", "status": "Finished", "FastestLap": {"rank": "19", "lap": "18", "Time": {"time": "1:30.027"}}}, {"Driver": {"code": "BEA"}, "position": "10", "grid": "14", "status": "Finished", "FastestLap": {"rank": "13", "lap": "47", "Time": {"time": "1:28.953"}}}, {"Driver": {"code": "COL"}, "position": "11", "grid": "13", "status": "Finished", "FastestLap": {"rank": "10", "lap": "39", "Time": {"time": "1:28.587"}}}, {"Driver": {"code": "HUL"}, "position": "12", "grid": "12", "status": "Finished", "FastestLap": {"rank": "12", "lap": "43", "Time": {"time": "1:28.816"}}}, {"Driver": {"code": "LAW"}, "position": "13", "grid": "10", "status": "Finished", "FastestLap": {"rank": "17", "lap": "24", "Time": {"time": "1:29.659"}}}, {"Driver": {"code": "SAI"}, "position": "14", "grid": "15", "status": "Lapped", "FastestLap": {"rank": "15", "lap": "48", "Time": {"time": "1:29.357"}}}, {"Driver": {"code": "CAM"}, "position": "15", "grid": "18", "status": "Lapped", "FastestLap": {"rank": "11", "lap": "45", "Time": {"time": "1:28.799"}}}, {"Driver": {"code": "ALO"}, "position": "16", "grid": "19", "status": "Lapped", "FastestLap": {"rank": "14", "lap": "39", "Time": {"time": "1:29.172"}}}, {"Driver": {"code": "ALB"}, "position": "17", "grid": "17", "status": "Lapped", "FastestLap": {"rank": "9", "lap": "45", "Time": {"time": "1:28.532"}}}, {"Driver": {"code": "STR"}, "position": "18", "grid": "20", "status": "Lapped", "FastestLap": {"rank": "16", "lap": "41", "Time": {"time": "1:29.479"}}}, {"Driver": {"code": "PER"}, "position": "19", "grid": "22", "status": "Lapped", "FastestLap": {"rank": "20", "lap": "39", "Time": {"time": "1:30.157"}}}, {"Driver": {"code": "BOR"}, "position": "20", "grid": "16", "status": "Retired", "FastestLap": {"rank": "18", "lap": "35", "Time": {"time": "1:29.754"}}}, {"Driver": {"code": "BOT"}, "position": "21", "grid": "21", "status": "Retired", "FastestLap": {"rank": "21", "lap": "4", "Time": {"time": "1:31.568"}}}, {"Driver": {"code": "LIN"}, "position": "22", "grid": "9", "status": "Retired", "FastestLap": null}]);</script></html>
