@@ -5,6 +5,7 @@ SITE=ROOT/'site'
 races=json.JSONDecoder().raw_decode(next((SITE/'data').glob('core.*js')).read_text().split('=',1)[1])[0]['endpoints']['2026.json']['MRData']['RaceTable']['Races']
 ids=[x['Circuit']['circuitId'] for x in races]
 assert len(ids)==len(set(ids))==23
+legacy='ricard hockenheimring sochi nurburgring portimao mugello istanbul'.split()
 mode=sys.argv[1]
 wide=mode=='wide'
 width=1360 if wide else 390
@@ -34,6 +35,7 @@ with ThreadingHTTPServer(('127.0.0.1',0),partial(Handler,directory=str(SITE))) a
  assert set(active)==set(ids)
  sel.select_option("")
  seq=ids+[i for i in inventory if i not in ids] if mode in ('wk','wide') else ['yas_marina','monaco']
+ if os.getenv('LEGACY'):seq=legacy
  for i in seq:
   card=p.locator(f'#circuitCatalog [data-circuit="{i}"]')
   if wide:card.press('Enter')
@@ -42,20 +44,23 @@ with ThreadingHTTPServer(('127.0.0.1',0),partial(Handler,directory=str(SITE))) a
   box=p.locator('#catalogViews'); c=box.locator('canvas')
   flat=box.locator('[data-catalog-mode=flat]');three=box.locator('[data-catalog-mode="3d"]')
   assert not p.locator('#modal .pod,#modal .yas-field,.yas-photo').count()
-  if i not in ids+['imola','bahrain','jeddah']:
-   assert not box.count() and not p.locator('#mTabTrackView canvas').count()
-  elif mode in ('reduce','nogl','failure'):
+  if i in legacy:
+   assert 'Tomislav Bacinger' in p.locator('#mTabTrackView').text_content()
+   assert 'OpenF1' not in box.text_content()
+  if mode in ('reduce','nogl','failure'):
    p.locator('#circuitDiagram #circuitSvg').wait_for();assert not c.count()
    assert flat.get_attribute('aria-pressed')=='true'
    if mode=='reduce':assert not seen and three.is_disabled()
   else:
    c.wait_for()
+   if i in legacy:
+    assert box.locator('#circuitSvg .track-base-path').get_attribute('d')==box.locator('#yas-lap').get_attribute('d')
    assert c.evaluate('e=>{let r=e.getBoundingClientRect();return e.width>10&&r.y>=0&&r.top<innerHeight&&e.closest("[data-circuit-model]").dataset.circuitModel}')==i
    assert three.get_attribute('aria-pressed')=='true'
    assert not p.locator('#circuitDiagram').is_visible()
    assert box.evaluate('e=>e.scrollWidth<=e.clientWidth+1')
    assert len(seen)==(0 if mode=='file' else 1)
-   if i in ['albert_park','yas_marina','imola']:
+   if i in legacy+['albert_park','yas_marina','imola']:
     if os.getenv('QA_CAPTURE'):p.wait_for_timeout(480);p.screenshot(path=str(ROOT.parent/f'catalog-{mode}-{i}.png'))
     old=c.element_handle()
     if wide:flat.press('Space')

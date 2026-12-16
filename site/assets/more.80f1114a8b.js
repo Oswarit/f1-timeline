@@ -641,7 +641,7 @@ async function showCircuit(id) {
         </div>
       `).join('')}
     </div>
-  ` : `<p class="subtle" style="margin-top:14px">${_RAW_CIRCUIT_SECTORS[canonId]?.source ? 'Контур измерен по телеметрии OpenF1.' : 'Нет данных о поворотах.'}</p>`;
+  ` : `<p class="subtle" style="margin-top:14px">${TRACK_OUTLINES[canonId]?.source?.api==='GeoJSON' ? 'Контур: <a href="https://github.com/bacinger/f1-circuits">Tomislav Bacinger · MIT</a>. Без телеметрии и профиля высот. Окружение условное.' : _RAW_CIRCUIT_SECTORS[canonId]?.source ? 'Контур измерен по телеметрии OpenF1.' : 'Нет данных о поворотах.'}</p>`;
 
   const isSimRecord = (entry.lapRecordProvenance === 'SIMULATION') ||
                       (entry.recordSession && entry.recordSession.toLowerCase().includes('simulat')) ||
@@ -1335,6 +1335,8 @@ const yasArchive = [{"code": "HAD", "name": "Hadjar", "team": "Red Bull", "start
 function yasPoster(id='yas_marina',catalog=false){
   const track=TRACK_OUTLINES[id], isYas=id==='yas_marina';
   const display={
+    portimao:'Портиман',mugello:'Муджелло',ricard:'Поль Рикар',istanbul:'Стамбул',
+    hockenheimring:'Хоккенхайм',nurburgring:'Нюрбургринг',sochi:'Сочи',
     albert_park:'Мельбурн',shanghai:'Шанхай',suzuka:'Сузука',miami:'Майами',villeneuve:'Монреаль',
     monaco:'Монако',catalunya:'Барселона',red_bull_ring:'Шпильберг',silverstone:'Сильверстоун',
     spa:'Спа',hungaroring:'Хунгароринг',zandvoort:'Зандворт',monza:'Монца',madring:'Мадрид',
@@ -1344,7 +1346,8 @@ function yasPoster(id='yas_marina',catalog=false){
   const registry=TRACK_REGISTRY[id];
   const heading=isYas?'YAS MARINA':registry.name;
   const [startX,startY]=track.path.slice(1).split('l')[0].trim().split(/[, ]+/).map(Number);
-  const meta=isYas?'5,281 км &nbsp; · &nbsp; 16 поворотов':'Телеметрия OpenF1 · '+track.source.year;
+  const geographic=track.source.api==='GeoJSON';
+  const meta=geographic?'© Tomislav Bacinger · MIT':isYas?'5,281 км &nbsp; · &nbsp; 16 поворотов':'Телеметрия OpenF1 · '+track.source.year;
   return `<style>.yas-cover,.yas-panel{box-sizing:border-box;color:#f9f8ff;background:#0c1323;font-family:inherit;text-align:left}
 .yas-cover{border-radius:14px 14px 0 0;position:relative;display:flex;align-items:center;justify-content:space-between;overflow:hidden;padding:0 4%;background:radial-gradient(ellipse at 87% 90%,#12718588,transparent 55%),radial-gradient(ellipse at 9% 85%,#9a413958,transparent 44%),linear-gradient(160deg,#121329,#1e2340 58%,#071224);min-height:148px}
 .yas-cover:before{content:'';position:absolute;inset:0;background:repeating-linear-gradient(0deg,#acced312 0 1px,transparent 1px 24px),repeating-linear-gradient(90deg,#acced312 0 1px,transparent 1px 24px);mask-image:linear-gradient(90deg,transparent,#000)}
@@ -1410,7 +1413,7 @@ function yasPoster(id='yas_marina',catalog=false){
 </style>
     <div class="yas-cover" data-circuit-model="${esc(id)}">
       <div class="yas-meta" style="min-width:0;overflow-wrap:anywhere"><span>${esc(heading)}${catalog?'':' &nbsp; / &nbsp; 2026'}</span><strong>${esc(display[id]||registry.country)}</strong><span>${meta}</span></div>
-      <svg role="img" aria-label="Контур трассы по телеметрии OpenF1" viewBox="${isYas?'-36 78 532 286':track.viewBox}"><g transform="${isYas?'rotate(110 250 246)':''}">
+      <svg role="img" aria-label="${geographic?'Контур трассы по геоданным':'Контур трассы по телеметрии OpenF1'}"  viewBox="${isYas?'-36 78 532 286':track.viewBox}"><g transform="${isYas?'rotate(110 250 246)':''}">
         <defs>
           <linearGradient id="yas-ink" x2="95%" y2="65%"><stop stop-color="#ffac84"/><stop offset=".46" stop-color="#fff5ec"/><stop offset="1" stop-color="#76faff"/></linearGradient>
           <path id="yas-lap" d="${track.path}" pathLength="1"/>
