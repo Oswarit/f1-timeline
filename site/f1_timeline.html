@@ -4824,6 +4824,37 @@ a.lp-chip:focus-visible { outline: 2px solid var(--red2); outline-offset: 2px; }
 .to-top svg { width: 22px; height: 22px; fill: none; stroke: currentColor; stroke-width: 2.2; stroke-linecap: round; stroke-linejoin: round; }
 .to-top:hover { border-color: var(--red2); }
 @media (max-width: 860px) { .to-top { bottom: calc(84px + env(safe-area-inset-bottom)); } }
+@media (max-width: 420px) {
+  #calendarList .race-card.next .race-info { grid-column: 2 / -1; }
+  #calendarList .race-card.next .race-badge { grid-column: 2 / -1; flex-flow: row wrap; justify-content: flex-start; }
+}
+#calendarActionsToggle, #calendar .calendar-summary { display: none !important; }
+@media (max-width: 640px) {
+  #calendar .motif, #seasonProgress { display: none; }
+  #calendar .calendar-summary { display: flex !important; align-items: baseline; gap: 8px; flex-wrap: wrap; }
+  #calendar .calendar-summary small {
+    color: var(--muted);
+    font: 700 var(--fs-12)/1.2 var(--font-display);
+    letter-spacing: .06em;
+    text-transform: uppercase;
+  }
+  #calendarSeason { flex: 1 1 88px; min-width: 88px; }
+  #calendarActionsToggle { display: inline-flex !important; flex: 2 1 auto; gap: 8px; }
+  #calendarActionsToggle::after {
+    content: "";
+    width: 7px;
+    height: 7px;
+    border: solid currentColor;
+    border-width: 0 2px 2px 0;
+    transform: translateY(-2px) rotate(45deg);
+  }
+  #calendarActionsToggle[aria-expanded="true"]::after { transform: translateY(2px) rotate(225deg); }
+  #calendarActionsToggle[aria-expanded="false"] ~ :is(#calendarIcs, #calendarSub, .info-tip) { display: none !important; }
+  #calendarIcs { flex: 1 0 100%; }
+  #calendarSub[hidden] { display: none !important; }
+  #calendarSub { flex: 1 1 0; min-width: 0; white-space: normal; }
+  #calendarSub + .info-tip { width: 44px; height: 44px; margin: 0; }
+}
 @media (max-width: 640px) {
   /* календарь: строка этапа ~72 px, схема трассы только у ближайшего этапа */
   #calendarList .race-card { grid-template-columns: 30px minmax(0, 1fr) auto; gap: 4px 10px; padding: 10px 12px; }
@@ -4833,9 +4864,6 @@ a.lp-chip:focus-visible { outline: 2px solid var(--red2); outline-offset: 2px; }
   #calendarList .race-card .race-info p:last-child { font-size: var(--fs-13); margin-top: 2px; }
   #calendarList .race-badge { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; }
   #calendarList .race-badge .pill { font-size: var(--fs-12); padding: 3px 8px; white-space: nowrap; }
-  #seasonProgress .stat-grid { grid-template-columns: repeat(3, minmax(0, 1fr)) !important; gap: 8px; margin-bottom: 12px !important; }
-  #seasonProgress .stat { padding: 8px 10px; }
-  #seasonProgress .stat b { font-size: var(--fs-18); }
   /* фильтры календаря одной прокручиваемой строкой */
   .calendar-filters { flex-wrap: nowrap !important; overflow-x: auto; scrollbar-width: none; margin-inline: -4px; padding: 2px 4px 8px; -webkit-mask-image: linear-gradient(to right, #000 88%, transparent); mask-image: linear-gradient(to right, #000 88%, transparent); }
   .calendar-filters::-webkit-scrollbar { display: none; }
@@ -10333,6 +10361,14 @@ function renderCalendar(races) {
   const pct = races.length ? Math.round(doneCount / races.length * 100) : 0;
   PageMotif.stat('calendar', `${doneCount}/${races.length}`, 'этапов позади');
 
+  const header = PageMotif.host('calendar');
+  header.querySelector('.calendar-summary')?.remove();
+  if (races.length) {
+    header.insertAdjacentHTML('beforeend', `<div class="calendar-summary">
+      <span class="ghost-year">${doneCount} из ${races.length}</span>
+      <small>этапов завершено</small>
+    </div>`);
+  }
   $('#seasonProgress').innerHTML = `<div class="stat-grid" style="margin-bottom:18px">
     <div class="stat"><b>${doneCount} / ${races.length}</b><span>этапов завершено</span></div>
     <div class="stat"><b>${pct}%</b><span>прогресс сезона</span></div>
@@ -15620,6 +15656,18 @@ const InfoTip = {
 };
 
 // Site only: the calendar of the current season as a subscription (calendar.ics is rebuilt with the site, from Jolpica)
+function initCalendarActions() {
+  const exportButton = $('#calendarIcs');
+  if (!exportButton || $('#calendarActionsToggle')) return;
+  exportButton.insertAdjacentHTML('beforebegin', `
+    <button type="button" class="btn secondary" id="calendarActionsToggle"
+      aria-expanded="false" aria-controls="calendarIcs calendarSub">В мой календарь</button>`);
+  const toggle = $('#calendarActionsToggle');
+  toggle.addEventListener('click', () => {
+    toggle.setAttribute('aria-expanded', String(toggle.getAttribute('aria-expanded') !== 'true'));
+  });
+}
+
 const CalendarSub = {
   init() {
     const a = $('#calendarSub'), hint = $('#calendarSubHint');
@@ -16160,6 +16208,7 @@ async function loadCalendarPage({ signal = null, force = false } = {}) {
   } else {
     state.calendarRenderId = (state.calendarRenderId || 0) + 1;
     $('#seasonMapCard').hidden = true;
+    $('#calendar .calendar-summary')?.remove();
     $('#seasonProgress').replaceChildren();
     $('#calendarPastToggle')?.remove();
     $('#calendarList').innerHTML = Skeletons.cards(6);
@@ -16644,6 +16693,7 @@ function initEvents() {
   ToTop.init();
   SwipeHint.init();
   InfoTip.init();
+  initCalendarActions();
   CalendarSub.init();
   AppBadge.init();
   TabSwipe.init();

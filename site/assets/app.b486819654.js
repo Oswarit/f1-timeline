@@ -2727,6 +2727,14 @@ function renderCalendar(races) {
   const pct = races.length ? Math.round(doneCount / races.length * 100) : 0;
   PageMotif.stat('calendar', `${doneCount}/${races.length}`, 'этапов позади');
 
+  const header = PageMotif.host('calendar');
+  header.querySelector('.calendar-summary')?.remove();
+  if (races.length) {
+    header.insertAdjacentHTML('beforeend', `<div class="calendar-summary">
+      <span class="ghost-year">${doneCount} из ${races.length}</span>
+      <small>этапов завершено</small>
+    </div>`);
+  }
   $('#seasonProgress').innerHTML = `<div class="stat-grid" style="margin-bottom:18px">
     <div class="stat"><b>${doneCount} / ${races.length}</b><span>этапов завершено</span></div>
     <div class="stat"><b>${pct}%</b><span>прогресс сезона</span></div>
@@ -5327,6 +5335,18 @@ const InfoTip = {
 };
 
 // Site only: the calendar of the current season as a subscription (calendar.ics is rebuilt with the site, from Jolpica)
+function initCalendarActions() {
+  const exportButton = $('#calendarIcs');
+  if (!exportButton || $('#calendarActionsToggle')) return;
+  exportButton.insertAdjacentHTML('beforebegin', `
+    <button type="button" class="btn secondary" id="calendarActionsToggle"
+      aria-expanded="false" aria-controls="calendarIcs calendarSub">В мой календарь</button>`);
+  const toggle = $('#calendarActionsToggle');
+  toggle.addEventListener('click', () => {
+    toggle.setAttribute('aria-expanded', String(toggle.getAttribute('aria-expanded') !== 'true'));
+  });
+}
+
 const CalendarSub = {
   init() {
     const a = $('#calendarSub'), hint = $('#calendarSubHint');
@@ -5790,6 +5810,7 @@ async function loadCalendarPage({ signal = null, force = false } = {}) {
   } else {
     state.calendarRenderId = (state.calendarRenderId || 0) + 1;
     $('#seasonMapCard').hidden = true;
+    $('#calendar .calendar-summary')?.remove();
     $('#seasonProgress').replaceChildren();
     $('#calendarPastToggle')?.remove();
     $('#calendarList').innerHTML = Skeletons.cards(6);
@@ -6105,11 +6126,12 @@ function initEvents() {
     $('#compareB').value = a;
     renderComparison();
   });
-  $('#calendarIcs')?.addEventListener('click', exportCalendarIcs);
+  $('#calendarIcs')?.addEventListener('click', () => exportCalendarIcs());
   InputMode.init();
   ToTop.init();
   SwipeHint.init();
   InfoTip.init();
+  initCalendarActions();
   CalendarSub.init();
   AppBadge.init();
   TabSwipe.init();
